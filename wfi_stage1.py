@@ -267,7 +267,7 @@ def render_maps(maps, out, scale, target, label):
                 mixing='weighted sum of stretched bands per channel; RGB only for >=3 filters', bands={})
 
     def plate(stem, image, legend, valid):
-        # Keep all annotations except the open target reticle outside the data.
+        # Keep all annotations except the target plus sign outside the data.
         width = max(1200, w)
         height = round(width*h/w)
         dpi = width / 7.5
@@ -308,10 +308,11 @@ def render_maps(maps, out, scale, target, label):
             if inside:
                 if not image[int(ty+.5),int(tx+.5),3]:
                     note = ' (no coverage)'
-                for dx,dy in [(1,0),(-1,0),(0,1),(0,-1)]:
-                    r = w*np.array([.009,.022])
-                    for c,lw in [('black',2.1),(accent,1.1)]:
-                        ax.plot(tx+r*dx,ty+r*dy,color=c,lw=lw)
+                # Each stroke spans 0.4 arcsec end to end.
+                arm = 0.2 / scale
+                ax.plot([tx-arm, tx+arm], [ty, ty], [tx, tx], [ty-arm, ty+arm],
+                        color='#ff0000', lw=0.55, linestyle='-', solid_capstyle='butt',
+                        scalex=False, scaley=False)
             text(.98,.69*bottom,f'Target: ({tx:.1f}, {ty:.1f}) px'+note,8,accent,'right')
         fig.savefig(out/(stem+'.png'), dpi=dpi)
         fig.savefig(out/(stem+'.pdf'), dpi=dpi)
@@ -495,11 +496,11 @@ def plates1(maps, weights, counts, out, scale, target, label):
                 ax.set(xlim=(x-r, x+r), ylim=(y-r, y+r), xticks=[], yticks=[])
                 if not col:
                     ax.set_ylabel(f'{side*scale:.3g} arcsec wide', fontsize=10, labelpad=12)
-                # Open center; all overlays use the same pixel coordinates.
-                for dx, dy in ((1,0), (-1,0), (0,1), (0,-1)):
-                    d = side*np.array([.035, .073])
-                    for color, lw in (('black', 2.2), (gold, 1.1)):
-                        ax.plot(x+dx*d, y+dy*d, color=color, lw=lw)
+                # Each stroke spans 0.4 arcsec end to end.
+                arm = 0.2 / scale
+                ax.plot([x-arm, x+arm], [y, y], [x, x], [y-arm, y+arm],
+                        color='#ff0000', lw=0.55, linestyle='-', solid_capstyle='butt',
+                        scalex=False, scaley=False)
                 limit = .26*side*scale
                 base = 10.**np.floor(np.log10(limit))
                 length = max(f*base for f in (1, 2, 5) if f*base <= limit*(1+1e-12))
