@@ -90,6 +90,37 @@ class Offline(unittest.TestCase):
     def test_mosaic_help(self):
         self.assertIn('--no-l3', self.cli(MOSAIC, 0, '--help'))
 
+    def test_output_modes(self):
+        stage = load(MOSAIC)
+        root = self.cwd / 'run'
+        root.mkdir()
+        cfg = dict(files=[], l3_files=[], scale=.22, version='test', script='v1',
+                   no_l3=True, ra=0, dec=0)
+        stage.prepare_output(root, cfg, False)
+        with self.assertRaises(ValueError): stage.prepare_output(root, cfg, False)
+        stage.prepare_output(root, cfg, True)
+        for changed in (dict(ra=2), dict(scale=.3), dict(script='unverified')):
+            with self.assertRaises(ValueError): stage.prepare_output(root, dict(cfg, **changed), True)
+        (root/'keep').write_text('original')
+        stage.prepare_output(root, cfg, False, True)
+        old, = self.cwd.glob('run.backup-*')
+        self.assertEqual((old/'keep').read_text(), 'original')
+        self.assertFalse((root/'keep').exists())
+
+    def test_protect_unrelated_files(self):
+        stage = load(MOSAIC)
+        (self.cwd/'keep').write_text('original')
+        with self.assertRaises(ValueError): stage.check_output(self.cwd, overwrite=True)
+        self.assertEqual((self.cwd/'keep').read_text(), 'original')
+
+    def test_plot_only_no_discovery(self):
+        data = dict(ra=10., dec=-27., scale=.22, files=[['r000_f158_cal.asdf']])
+        (self.cwd/'config.json').write_text(json.dumps(data))
+        args = ('10', '-27', '--plot-only', '--out', '.')
+        self.assertIn('Missing completed band FITS', self.cli(MOSAIC, 2, *args))
+        self.assertIn('Coordinate mismatch', self.cli(MOSAIC, 2, '11', *args[1:]))
+        self.assertIn('not allowed', self.cli(MOSAIC, 2, *args, '--overwrite'))
+
     def test_context(self):
         for module in (load(MOSAIC), load(ROOT / 'official_core.py')):
             count = module._official_coverage

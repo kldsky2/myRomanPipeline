@@ -10,7 +10,7 @@ RA and Dec use ICRS decimal degrees. Both `−27.542513` (Unicode minus, U+2212)
 python ~/myRomanPipeline/roman.py 267.278701 −27.542513 --plan --archive
 ```
 
-Archive discovery needs a working connection to MAST. To test the parser offline, run `python ~/myRomanPipeline/roman.py test`. For older mosaics, use the original script version for `--resume` and checksum-based review.
+Archive discovery needs a working connection to MAST. To test the parser offline, run `python ~/myRomanPipeline/roman.py test`. To update figure styling on older mosaics, use `--plot-only` as shown below.
 
 ## Quick start: local data
 
@@ -64,12 +64,32 @@ python "$R" review 177.00003001549 -62.20691022592 --out ./comparison
 
 Supply a real L3 directory containing matching `*_coadd.asdf` files. Check `summary.json` for skipped bands and errors. A comparison measures image morphology, not absolute flux agreement. Preview maps use binning, not Drizzle. `HOLD` means no reported photometry. `target_nexp = 0` means no valid contribution at that pixel, not zero flux.
 
+### Replot an existing mosaic offline
+
+From the project directory containing `mosaic/`:
+
+```bash
+python ~/myRomanPipeline/roman.py mosaic 267.278701 -27.542513 --out ./mosaic --plot-only
+```
+
+Use the original coordinates. The directory must contain config.json and every completed band FITS, not just review.zip. Do not pass --archive, --scale, --filters or input paths. No MAST lookup, raw exposures, romancal execution or Drizzle is needed. Read the printed `Plots:` path: each run creates a fresh `plots_*` folder with images, plot_report.json and plots.zip. RGB requires at least three bands. L3 plots require the cached comparison FITS and metrics JSON; missing comparisons are reported. The red plus spans 0.4 arcsec in each direction, end to end.
+
+### Start over safely
+
+New runs accept a missing or empty output directory. A nonempty directory is protected by default. Use only one mode at a time, and never run concurrent writers on the same output directory.
+
+```bash
+python "$R" mosaic 177.00003001549 -62.20691022592 --local "$DATA" --filters F158 --scale 0.5 --no-l3 --out ./mosaic --overwrite
+```
+
+`--overwrite` starts a full reduction. Before writing it renames a recognized previous run to a sibling `mosaic.backup-*` directory. Ensure space for both copies. It will not clear an unrelated directory. A failed rebuild leaves the previous run in its backup.
+
 ### Resume or inspect a previous mosaic
 
 ```bash
 python "$R" mosaic 177.00003001549 -62.20691022592 --local "$DATA" --filters F158 --scale 0.5 --no-l3 --out ./mosaic --resume
 ```
 
-Keep the same coordinates, scale, inputs, L3 settings, romancal version and script bytes. Even a help-only change alters the script hash. For an older run, use its original code for `--resume`, or start a new output directory. For metadata review only, pass `--script /path/to/original/wfi_stage1.py` to `review`. Do not edit the recorded hash. The review checks metadata, not photometric accuracy.
+Keep the same coordinates, scale, inputs, L3 settings and romancal version. Resume accepts the current script or the explicitly checked versions cbaa670, 19ae9ec and 60893fa. It rebuilds the grid, reuses validated band FITS and runs missing bands and requested comparisons. It may access MAST. The original config.json stays intact; resume.json records the new invocation settings. For metadata review only, pass `--script /path/to/original/wfi_stage1.py` to `review`. Do not edit the recorded hash. The review checks metadata, not photometric accuracy.
 
 For individual arguments, run `python "$R" STAGE --help` with `l2`, `preview`, `core`, `mosaic` or `review` in place of `STAGE`.

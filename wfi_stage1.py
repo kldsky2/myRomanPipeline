@@ -12,7 +12,6 @@ from pathlib import Path
 import numpy as np
 from astropy.io import fits
 from astropy.wcs import WCS
-import roman_datamodels as rdm
 
 
 def band_of(path, level=2):
@@ -39,6 +38,7 @@ def manifest(paths):
 from contextlib import contextmanager
 @contextmanager
 def open_product(p):
+    import roman_datamodels as rdm
     if Path(p).is_absolute():
         with rdm.open(str(p)) as dm: yield dm
     else:
@@ -579,15 +579,61 @@ def compare(b,d,ref,out,tan,scale,rec,stem,label):
 
 
 
-def prepare_output(out, conf, resume):
-    config = out/'config.json'
-    if out.exists():
-        if not resume or not config.is_file() or json.loads(config.read_text()) != conf:
-            raise ValueError('Use a new directory, or --resume with identical coordinates and inputs')
-    else:
+# Released scripts whose input selection and Drizzle settings were checked
+# against this release. Unknown versions may be replotted but not resumed.
+COMPATIBLE_SCRIPTS = {
+    '1fea16376b63be3a2617a9c69021878524a351a9f6850e53f8acd72834c53887',
+    'c4e764e269cfd5f3a6c3e395e924bfc2a383e7ef041b89de58107216a6e0c002',
+    '4bce8c9d27ff24f83d192c2e987b2ef311f0156fb9706fbaef6fbc0a0fd44a62',
+}
+
+
+def check_output(out, resume=False, overwrite=False):
+    if out.is_symlink() or (out.exists() and not out.is_dir()):
+        raise ValueError('Use a real output directory, not a symlink or file.')
+    if not out.exists() or not any(out.iterdir()):
+        if resume:
+            raise ValueError('No mosaic to resume. Omit --resume for a new run.')
+        return None
+    if not (resume or overwrite):
+        raise ValueError(f'{out} is not empty. Use --plot-only for existing FITS, '
+                         '--resume for a matching run, or choose a new --out.')
+    cfg = out/'config.json'
+    if not cfg.is_file() or cfg.is_symlink():
+        raise ValueError('No mosaic config.json; choose a new --out. Nothing was overwritten.')
+    old = json.loads(cfg.read_text())
+    if not isinstance(old,dict) or not {'ra','dec','files','l3_files','version','scale','no_l3','script'} <= old.keys():
+        raise ValueError('Unrecognized mosaic directory. Choose a new --out.')
+    if overwrite and any(out.resolve() in (p,*p.parents) for p in
+                         (Path.cwd(),Path.home(),Path(__file__).resolve())):
+        raise ValueError('Cannot replace a working, home or code directory or its ancestors.')
+    return old
+
+
+def prepare_output(out, conf, resume, overwrite=False):
+    from uuid import uuid4
+    old = check_output(out, resume, overwrite)
+    if resume:
+        mismatch = sorted(k for k in set(old)|set(conf) if old.get(k)!=conf.get(k))
+        if mismatch == ['script'] and old['script'] in COMPATIBLE_SCRIPTS:
+            print('Resuming a compatible earlier version; original config.json retained.')
+            mismatch = []
+        if mismatch:
+            raise ValueError('Cannot resume; changed: '+', '.join(mismatch)+'. Use a new --out.')
+        return
+    if old is not None:
+        for row in conf['files'] + conf['l3_files']:
+            if out.resolve() in Path(row[0]).resolve().parents:
+                raise ValueError('Cannot overwrite a directory containing an input product.')
+        backup = out.with_name(out.name+'.backup-'+uuid4().hex[:12])
+        out.rename(backup)
+        print('Previous run preserved at',backup,flush=True)
+    if not out.exists():
         out.mkdir(parents=True)
-        with config.open('x') as stream:
-            json.dump(conf, stream, indent=2, allow_nan=False)
+    elif any(out.iterdir()):
+        raise ValueError('Output directory changed during setup. Choose a new --out.')
+    with (out/'config.json').open('x') as stream:
+        json.dump(conf,stream,indent=2,allow_nan=False)
 
 
 def run():
@@ -598,31 +644,52 @@ def run():
   at least three filters. Check summary.json for skipped or failed L3 tests.
 
 Restart:
-  --resume requires matching coordinates, scale, input manifests, L3 mode,
-  romancal version and script hash. Even help edits change the hash.
+  --plot-only reads config.json and finished FITS without archive access.
+  It writes plots_* under --out without modifying the original products.
+  --resume requires matching coordinates, scale, inputs, L3 mode, romancal
+  version and an identical or explicitly compatible script.
   Existing band FITS must pass checksum checks. Partial bands restart from
   scratch; the grid, plots and requested comparisons run again.
 
 Examples:
-  python wfi_stage1.py 177.00003001549 -62.20691022592 --filters F158 --out stage1_auto
+  python wfi_stage1.py 267.278701 -27.542513 --out ./mosaic --plot-only
   python wfi_stage1.py 177.00003001549 -62.20691022592 --filters F158 --l2 ./L2 --l3 ./L3 --out stage1_local""")
     from coord import coordinate_float
     p.add_argument('ra',type=coordinate_float,help='ICRS right ascension in decimal degrees (0 <= RA < 360).')
     p.add_argument('dec',type=coordinate_float,help='ICRS declination in decimal degrees (-90 to +90 inclusive).')
     p.add_argument('--filters',nargs='+',type=str.upper,help='Select one or more imaging filters, e.g. F158 F184 (default: all matching bands).')
-    p.add_argument('--out',type=Path,help='New output directory (default: coordinate-based stage1 path). Use --resume for an existing run.')
+    p.add_argument('--out',type=Path,help='New or empty directory, or a previous run for --resume, --plot-only or --overwrite.')
     p.add_argument('--l2',type=Path,metavar='DIR',help='Read local L2 *_cal.asdf images instead of querying MAST. With all-local L2, L3 comparison is off unless --l3 is given.')
     group=p.add_mutually_exclusive_group()
     group.add_argument('--l3',type=Path,metavar='DIR',help='Compare with local L3 *_coadd.asdf files instead of the MAST coadds normally sought for archive L2 inputs.')
     group.add_argument('--no-l3',action='store_true',help='Skip L3 lookup and comparison; still build the L2 mosaics.')
-    p.add_argument('--scale',type=float,default=.22,help='TAN pixel size in arcsec/pixel (0.18 to 0.50; default: 0.22). Increase to fit the 26-million-pixel grid limit.')
-    p.add_argument('--resume',action='store_true',help='Reuse completed bands in the same output directory, not individual pipeline steps.')
-    p.add_argument('--check',action='store_true',help='Open L2 inputs and test a temporary grid only. May access MAST; no persistent output, Drizzle or L3 lookup.')
+    p.add_argument('--scale',type=float,default=None,help='TAN pixel size in arcsec/pixel (0.18 to 0.50; default: 0.22). Increase to fit the 26-million-pixel grid limit.')
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--plot-only', action='store_true', help='Offline redraw from existing FITS. Use only RA, DEC and --out.')
+    mode.add_argument('--overwrite', action='store_true', help='Move the previous mosaic to a sibling backup before rebuilding.')
+    mode.add_argument('--resume',action='store_true',help='Reuse completed bands in the same output directory, not individual pipeline steps.')
+    mode.add_argument('--check',action='store_true',help='Open L2 inputs and test a temporary grid only. May access MAST; no persistent output, Drizzle or L3 lookup.')
     o=p.parse_args()
     ra,dec=o.ra,o.dec
     if not (0<=ra<360 and -90<=dec<=90):p.error('Invalid ICRS coordinates')
+    import coord, sys
+    out=(o.out or coord.output(ra,dec,'stage1')).absolute()
+    if o.plot_only:
+        if o.filters or o.l2 or o.l3 or o.no_l3 or o.scale is not None:
+            p.error('--plot-only uses the saved scale and inputs. Supply only RA DEC and --out.')
+        import matplotlib
+        matplotlib.use('Agg')
+        from mosaic_replot import plot_only
+        try:
+            plot_only(out,ra,dec,sys.modules[__name__])
+        except (ValueError,KeyError,OSError,TypeError) as exc:
+            p.error(str(exc))
+        return
+    if o.scale is None:o.scale=.22
     if not .18<=o.scale<=.5:p.error('scale must be 0.18 to 0.50 arcsec/pixel')
-    import coord
+    if not o.check:
+        try:check_output(out,o.resume,o.overwrite)
+        except (ValueError,OSError) as exc:p.error(str(exc))
     paths=sorted(coord.resolve(ra,dec,local=o.l2,filters=o.filters,level=2))
     if not paths:p.error('No WFI L2 coverage at these coordinates and filters')
     if len({Path(f).name for f in paths})!=len(paths):p.error('Duplicate L2 products')
@@ -637,7 +704,6 @@ Examples:
     matplotlib.use('Agg')
     import romancal
     label=coord.label(ra,dec)
-    out=(o.out or coord.output(ra,dec,'stage1')).resolve()
     if o.l3 is None and all(Path(path).is_absolute() for path in paths): o.no_l3=True
     coadds=[] if o.no_l3 else sorted(coord.resolve(ra,dec,local=o.l3,filters=bands,level=3))
     coadds=[f for f in coadds if band_of(f,3) in bands]
@@ -646,11 +712,16 @@ Examples:
     if missing:print('Skipping L3:',missing,'(disabled)' if o.no_l3 else '(no coverage)')
     conf=dict(ra=ra,dec=dec,files=manifest(paths),l3_files=manifest(coadds),no_l3=o.no_l3,
               scale=o.scale,version=romancal.__version__,script=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
-    prepare_output(out,conf,o.resume)
+    try:prepare_output(out,conf,o.resume,o.overwrite)
+    except (ValueError,OSError) as exc:p.error(str(exc))
+    if o.resume:
+        (out/'resume.json').write_text(json.dumps(conf, indent=2, allow_nan=False))
     tan,shape,target=grid(paths,ra,dec,o.scale,out);print('Common TAN',shape,target,flush=True)
     maps={};weights={};counts={};stats={};refs=[];errors={}
     for b in bands:
-        print('Drizzle',b,flush=True);dest=out/(b+'.fits');files=[f for f in paths if band_of(f)==b]
+        dest=out/(b+'.fits');files=[f for f in paths if band_of(f)==b]
+        if dest.is_symlink():raise ValueError('Refusing a linked FITS product')
+        print('Reuse' if dest.exists() else 'Drizzle', b, flush=True)
         if not dest.exists():
             import tempfile
             work=Path(tempfile.mkdtemp(prefix=b+'_',dir=out));d,w,n,g,meta=official_band(files,work)
@@ -659,11 +730,14 @@ Examples:
             h=tan.to_header();h['FILTER']=b;h['NINPUT']=len(files);h['PIXSCALE']=o.scale;h['HISTORY']='Flux, SkyMatch, Drizzle; strict DQ; outlier/catalog steps disabled'
             sci=fits.PrimaryHDU(d,header=h);sci.header['BUNIT']=meta['unit']
             put(dest,[sci,fits.ImageHDU(w,header=h,name='WEIGHT'),fits.ImageHDU(n,header=h,name='NEXP')]);del d,w,n,g,sci;gc.collect()
-        with fits.open(dest,memmap=False) as hd:
-            if not all(v.verify_checksum()==1 for v in hd):raise IOError('FITS checksum '+b)
-            d,w,n=[v.data for v in hd];weights[b]=w;counts[b]=n;bg=float(np.nanmedian(d));maps[b]=d-bg
-            stats[b]=dict(valid=int(np.isfinite(d).sum()),overlap=int((n>=2).sum()),display_bg=bg,target_nexp=int(n[target[1],target[0]]))
-            print(stats[b],flush=True)
+        from mosaic_replot import _read
+        _, _, (d,w,n) = _read(dest,b,(ra,dec),o.scale,(shape,tuple(target)),len(files))
+        if not np.array_equal(n>0,w>0) or not np.array_equal(np.isfinite(d),n>0):
+            raise ValueError('Inconsistent mosaic coverage: '+b)
+        weights[b]=w;counts[b]=n;bg=float(np.nanmedian(d));maps[b]=d-bg
+        stats[b]=dict(valid=int(np.isfinite(d).sum()),overlap=int((n>=2).sum()),display_bg=bg,target_nexp=int(n[target[1],target[0]]))
+        print(stats[b],flush=True)
+        del d,w,n
     render_maps(maps,out,o.scale,target,label);plates1(maps,weights,counts,out,o.scale,target,label);weights.clear();counts.clear();gc.collect()
     for b in bands:
         inputs=[f for f in paths if band_of(f)==b]
@@ -687,6 +761,7 @@ Examples:
     (out/'summary.json').write_text(json.dumps(dict(stats=stats,skipped_l3=missing,archive_comparisons=len(refs),errors=errors),indent=2))
     with zipfile.ZipFile(out/'review.zip','w',compression=zipfile.ZIP_DEFLATED) as z:
         for f in sorted(out.rglob('*')):
+            if f.relative_to(out).parts[0].startswith('plots_'):continue
             if f.suffix in ('.png','.json','.csv','.pdf') and not any(f.stem in (key+'_compare',key+'_metrics') for key in errors):z.write(f,f.relative_to(out))
     if errors:raise SystemExit('Incomplete L3 comparison. Review summary.json; retry with --resume')
     print('DONE',out/'review.zip',len(refs),'archive comparisons')

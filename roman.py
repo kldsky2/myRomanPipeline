@@ -38,7 +38,7 @@ Stages:
 Inputs and outputs:
   --local DIR     Read local L2 data only. Quote paths containing spaces.
   --filters LIST  Select filters separated by spaces, e.g. F106 F158.
-  --out DIR       Create a NEW directory relative to your current working
+  --out DIR       Select a directory relative to your current working
                   directory or use an absolute path. For review, supply an
                   EXISTING mosaic directory. Defaults use coordinates and stage.
   --plan          List L2 inputs only. Use with selection options, not processing
@@ -46,7 +46,10 @@ Inputs and outputs:
   --archive       Force MAST discovery instead of local selection. Remote data
                   access requires MastMissions.get_product. Do not mix with --local.
   --l3 DIR        Compare local mosaics to coadds in DIR (mosaic only).
-  --resume        Continue a mosaic with unchanged inputs, settings and script.
+  --plot-only     Redraw a mosaic offline from saved FITS into a new plots_* folder.
+  --resume        Reuse verified bands with matching inputs and compatible code.
+  --overwrite     Back up the previous mosaic directory and start a fresh reduction.
+                  Mosaic runs also accept an existing empty output directory.
 
 Without --local, the tools search */L2, */data/L2 and */rgb_data under the
 parent of the script directory. Local matches do not imply archive completeness.
@@ -70,6 +73,9 @@ Examples (run from any project directory; edit the paths for your system):
   python "$R" mosaic 177.00003001549 -62.20691022592 --local "$DATA" --filters F158 --scale 0.5 --no-l3 --out ./mosaic
   python "$R" review 177.00003001549 -62.20691022592 --out ./mosaic
 
+  # Redraw without reading exposures or contacting MAST.
+  python "$R" mosaic 177.00003001549 -62.20691022592 --out ./mosaic --plot-only
+
   # Query MAST for L2 candidates (network required).
   python "$R" 315.89876969225 45.75153283211 --archive --plan
 
@@ -78,6 +84,7 @@ Examples (run from any project directory; edit the paths for your system):
             return 0
     if name not in ('review','test') and len(args)>=2 and not any(s in args for s in ('-h','--help')):
         force='--archive' in args
+        if force and '--plot-only' in args: raise ValueError('--plot-only cannot use --archive')
         if force: args.remove('--archive')
         if name=='mosaic' and '--local' in args: args[args.index('--local')]='--l2'
         manual=any(x.split('=')[0] in ('--local','--l2','--mast') for x in args)
