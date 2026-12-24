@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Coordinate-first Roman WFI tools."""
+import argparse, os, sys, subprocess
+from pathlib import Path
+import coord
+
+ROOT = Path(__file__).resolve().parent
+TOOLS = dict(l2='roman_l2.py', preview='wfi_mosaic.py', core='official_core.py',
+             mosaic='wfi_stage1.py', review='review_mosaic.py', test='test_rwfi_offline.py')
+
+
+def main():
+    args=sys.argv[1:]
+    if args and args[0] in TOOLS:
+        name=args.pop(0)
+    else:
+        name='l2'
+        if not args or args[0] in ('-h','--help'):
+            print('''Roman WFI | Coordinate-based imaging tools
+
+Usage:
+  python roman.py [l2|preview|core|mosaic|review] RA DEC [options]
+  python roman.py test
+  python roman.py STAGE --help
+
+RA and DEC are ICRS decimal degrees (0 <= RA < 360, -90 <= DEC <= 90).
+Choose one stage at a time. Omitting the stage runs l2, not the full pipeline.
+
+Stages:
+  l2       Screen individual exposures. See frames.csv and run.json.
+           HOLD means that photometry was withheld, not that the flux is zero.
+  preview  Make a quick binned image, not a Drizzle science product.
+  core     Run ResampleStep by filter. Requires romancal.
+  mosaic   Run MosaicPipeline on a common grid. Requires romancal.
+  review   Check an existing mosaic's metadata, not the pixel values.
+  test     Run offline software tests without sky coordinates.
+
+Inputs and outputs:
+  --local DIR     Read local L2 data only. Quote paths containing spaces.
+  --filters LIST  Select filters separated by spaces, e.g. F106 F158.
+  --out DIR       Create a NEW directory relative to your current working
+                  directory or use an absolute path. For review, supply an
+                  EXISTING mosaic directory. Defaults use coordinates and stage.
+  --plan          List L2 inputs only. Use with selection options, not processing
+                  options such as --scale or --l3. May query archive metadata.
+  --archive       Force MAST discovery instead of local selection. Remote data
+                  access requires MastMissions.get_product. Do not mix with --local.
+  --l3 DIR        Compare local mosaics to coadds in DIR (mosaic only).
+  --resume        Continue a mosaic with unchanged inputs, settings and script.
+
+Without --local, the tools search */L2, */data/L2 and */rgb_data under the
+parent of the script directory. Local matches do not imply archive completeness.
+If nothing matches, the tools query MAST. Set ROMAN_DATA to restrict discovery
+to one local tree. Local mosaics skip L3 unless --l3 is supplied.
+
+Examples (run from any project directory; edit the paths for your system):
+  R="$HOME/Data/ROMAN/Roman_Pipeline_PY/roman.py"
+  DATA="$HOME/Data/ROMAN/4U 1145-619/data/L2"
+
+  # List the matching exposures without writing science products.
+  python "$R" 177.00003001549 -62.20691022592 --local "$DATA" --plan
+
+  # Screen two filters. Inspect ./screen/frames.csv before using fluxes.
+  python "$R" l2 177.00003001549 -62.20691022592 --local "$DATA" --filters F106 F158 --out ./screen
+
+  # Make a quick preview with a scale of 0.5 arcsec per pixel.
+  python "$R" preview 177.00003001549 -62.20691022592 --local "$DATA" --filters F158 --scale 0.5 --out ./quick
+
+  # In a romancal environment, make a mosaic and verify its metadata.
+  python "$R" mosaic 177.00003001549 -62.20691022592 --local "$DATA" --filters F158 --scale 0.5 --no-l3 --out ./mosaic
+  python "$R" review 177.00003001549 -62.20691022592 --out ./mosaic
+
+  # Query MAST for L2 candidates (network required).
+  python "$R" 315.89876969225 45.75153283211 --archive --plan
+
+  # Run the offline tests.
+  python "$R" test''')
+            return 0
+    if name not in ('review','test') and len(args)>=2 and not any(s in args for s in ('-h','--help')):
+        force='--archive' in args
+        if force: args.remove('--archive')
+        if name=='mosaic' and '--local' in args: args[args.index('--local')]='--l2'
+        manual=any(x.split('=')[0] in ('--local','--l2','--mast') for x in args)
+        if force and manual: raise ValueError('Cannot mix --archive and explicit inputs')
+        if force: os.environ['ROMAN_ARCHIVE_ONLY']='1'
+        if '--plan' in args and name in ('preview','mosaic'):
+            if '--l2' in args: args[args.index('--l2')]='--local'
+            args=[s for s in args if s!='--no-l3']
+            name='l2'
+    return subprocess.call([sys.executable,'-B',str(ROOT/TOOLS[name]),*args])
+
+
+if __name__=='__main__':
+    try: sys.exit(main())
+    except (ValueError,OSError) as e: sys.exit(str(e))

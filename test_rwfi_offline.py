@@ -1,0 +1,88 @@
+"""Offline engineering checks only. No archive access or observation inputs.
+
+Examples:
+  python test_rwfi_offline.py -v
+  python test_rwfi_offline.py Offline.test_context"""
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent
+L2 = ROOT / 'roman_l2.py'
+PREVIEW = ROOT / 'wfi_mosaic.py'
+MOSAIC = ROOT / 'wfi_stage1.py'
+
+
+def load(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Offline(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.cwd = Path(work.name)
+
+    def cli(self, script, status, *args):
+        result = subprocess.run([sys.executable, '-B', script, *args], cwd=self.cwd,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, status, result.stderr)
+        return result.stdout + result.stderr
+
+    def test_help(self):
+        for path in (PREVIEW, L2):
+            self.assertIn('--local', self.cli(path, 0, '--help'))
+
+    def test_preview_scale(self):
+        text = self.cli(PREVIEW, 2, '0', '0', '--local', 'missing', '--scale', '0', '--out', 'out')
+        self.assertIn('arcsec/pixel', text)
+        self.assertFalse((self.cwd / 'out').exists())
+
+    def test_l2_reject(self):
+        for name, ra, reason in [('bad', '0', 'unique exact'), ('bad', '360', 'Invalid ICRS')]:
+            text = self.cli(L2, 2, '--local', name, '--ra', ra, '--dec', '0', '--out', 'out')
+            self.assertIn(reason, text)
+            self.assertFalse((self.cwd / 'out').exists())
+
+    def test_missing_frame(self):
+        name = 'r' + '0'*19 + '_0001_wfi01_f106_cal.asdf'
+        self.cli(L2, 1, '--local', name, '--ra', '0', '--dec', '0', '--out', 'out')
+        row, = json.loads((self.cwd / 'out/run.json').read_text())['frames']
+        self.assertEqual((row['requested'], row['status']), (name, 'ERROR'))
+        self.assertIsNone(row['ap_sum'])
+        self.assertIsNone(row['ap_sigma'])
+
+    def test_coordinates(self):
+        import coord
+        self.assertTrue(coord.inside((0.,0.), 'POLYGON ICRS 359 -1 1 -1 1 1 359 1'))
+        self.assertFalse(coord.inside((10.,0.), 'CIRCLE ICRS 0 0 1'))
+        self.assertNotEqual(coord.output(1,2,'l2'),coord.output(1,2.1,'l2'))
+        self.assertEqual(coord.resolve(0,0,[self.cwd]),[])
+        for ra,dec in [(360,0),(0,-91),(float('nan'),0)]:
+            with self.assertRaises(ValueError):coord.validate(ra,dec)
+
+    def test_mosaic_help(self):
+        self.assertIn('--no-l3', self.cli(MOSAIC, 0, '--help'))
+
+    def test_context(self):
+        for module in (load(MOSAIC), load(ROOT / 'official_core.py')):
+            count = module._official_coverage
+            weights = np.array([[0., 1., 1., 1.]])
+            np.testing.assert_array_equal(count([[0, 1, 2, 3]], weights, 2), [[0, 1, 1, 2]])
+            self.assertEqual(count([[[0xffffffff]], [[1]]], np.ones((1, 1)), 33).item(), 33)
+            for bits, msg in [([0, 1, 2, 4], 'unexpected input IDs'),
+                              ([0, 1, 1, 1], 'no pixels'), ([1, 1, 2, 3], 'disagreement')]:
+                with self.assertRaisesRegex(ValueError, msg):
+                    count([bits], weights, 2)
+
+if __name__=='__main__': unittest.main()
