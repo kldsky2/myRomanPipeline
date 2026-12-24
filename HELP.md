@@ -72,7 +72,7 @@ From the project directory containing `mosaic/`:
 python ~/myRomanPipeline/roman.py mosaic 267.278701 -27.542513 --out ./mosaic --plot-only
 ```
 
-Use the original coordinates. The directory must contain config.json and every completed band FITS, not just review.zip. Do not pass --archive, --scale, --filters or input paths. No MAST lookup, raw exposures, romancal execution or Drizzle is needed. Read the printed `Plots:` path: each run creates a fresh `plots_*` folder with images, plot_report.json and plots.zip. RGB requires at least three bands. L3 plots require the cached comparison FITS and metrics JSON; missing comparisons are reported. The red plus spans 0.4 arcsec in each direction, end to end.
+Use the original coordinates. The directory must contain config.json and every completed band FITS, not just review.zip. Do not pass --archive, --scale, --filters or input paths. No MAST lookup, raw exposures, romancal execution or Drizzle is needed. Read the printed `Plots:` path: each run creates a fresh `plots_*` folder with images, plot_report.json and plots.zip. RGB requires at least three bands. L3 plots require the cached comparison FITS and metrics JSON; missing comparisons are reported. The red cross spans 0.8 arcsec tip to tip on each axis with a 0.2 arcsec central gap.
 
 ### Start over safely
 
@@ -90,6 +90,6 @@ python "$R" mosaic 177.00003001549 -62.20691022592 --local "$DATA" --filters F15
 python "$R" mosaic 177.00003001549 -62.20691022592 --local "$DATA" --filters F158 --scale 0.5 --no-l3 --out ./mosaic --resume
 ```
 
-Keep the same coordinates, scale, inputs, L3 settings and romancal version. Resume accepts the current script or the explicitly checked versions cbaa670, 19ae9ec and 60893fa. It rebuilds the grid, reuses validated band FITS and runs missing bands and requested comparisons. It may access MAST. The original config.json stays intact; resume.json records the new invocation settings. For metadata review only, pass `--script /path/to/original/wfi_stage1.py` to `review`. Do not edit the recorded hash. The review checks metadata, not photometric accuracy.
+Keep the same coordinates, scale, inputs, L3 settings and romancal version. Resume accepts the current script or the explicitly checked versions cbaa670, 19ae9ec, 60893fa and c6b8bb2. It rebuilds the grid, reuses validated band FITS and runs missing bands and requested comparisons. It may access MAST. The original config.json stays intact; resume.json records the new invocation settings. For metadata review only, pass `--script /path/to/original/wfi_stage1.py` to `review`. Do not edit the recorded hash. The review checks metadata, not photometric accuracy.
 
 For individual arguments, run `python "$R" STAGE --help` with `l2`, `preview`, `core`, `mosaic` or `review` in place of `STAGE`.

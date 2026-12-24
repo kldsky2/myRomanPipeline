@@ -227,9 +227,12 @@ def render_maps(maps, out, scale, target, label):
             if inside:
                 if not image[int(ty+.5),int(tx+.5),3]:
                     note = ' (no coverage)'
-                # Each stroke spans 0.4 arcsec end to end.
-                arm = 0.2 / scale
-                ax.plot([tx-arm, tx+arm], [ty, ty], [tx, tx], [ty-arm, ty+arm],
+                # Four arms span 0.8 arcsec with a 0.2 arcsec central gap.
+                inner, outer = 0.1 / scale, 0.4 / scale
+                ax.plot([tx-outer, tx-inner], [ty, ty],
+                        [tx+inner, tx+outer], [ty, ty],
+                        [tx, tx], [ty-outer, ty-inner],
+                        [tx, tx], [ty+inner, ty+outer],
                         color='#ff0000', lw=0.55, linestyle='-', solid_capstyle='butt',
                         scalex=False, scaley=False)
             text(.98,.69*bottom,f'Target: ({tx:.1f}, {ty:.1f}) px'+note,8,accent,'right')

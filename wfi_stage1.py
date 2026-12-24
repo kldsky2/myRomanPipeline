@@ -308,9 +308,12 @@ def render_maps(maps, out, scale, target, label):
             if inside:
                 if not image[int(ty+.5),int(tx+.5),3]:
                     note = ' (no coverage)'
-                # Each stroke spans 0.4 arcsec end to end.
-                arm = 0.2 / scale
-                ax.plot([tx-arm, tx+arm], [ty, ty], [tx, tx], [ty-arm, ty+arm],
+                # Four arms span 0.8 arcsec with a 0.2 arcsec central gap.
+                inner, outer = 0.1 / scale, 0.4 / scale
+                ax.plot([tx-outer, tx-inner], [ty, ty],
+                        [tx+inner, tx+outer], [ty, ty],
+                        [tx, tx], [ty-outer, ty-inner],
+                        [tx, tx], [ty+inner, ty+outer],
                         color='#ff0000', lw=0.55, linestyle='-', solid_capstyle='butt',
                         scalex=False, scaley=False)
             text(.98,.69*bottom,f'Target: ({tx:.1f}, {ty:.1f}) px'+note,8,accent,'right')
@@ -496,9 +499,12 @@ def plates1(maps, weights, counts, out, scale, target, label):
                 ax.set(xlim=(x-r, x+r), ylim=(y-r, y+r), xticks=[], yticks=[])
                 if not col:
                     ax.set_ylabel(f'{side*scale:.3g} arcsec wide', fontsize=10, labelpad=12)
-                # Each stroke spans 0.4 arcsec end to end.
-                arm = 0.2 / scale
-                ax.plot([x-arm, x+arm], [y, y], [x, x], [y-arm, y+arm],
+                # Four arms span 0.8 arcsec with a 0.2 arcsec central gap.
+                inner, outer = 0.1 / scale, 0.4 / scale
+                ax.plot([x-outer, x-inner], [y, y],
+                        [x+inner, x+outer], [y, y],
+                        [x, x], [y-outer, y-inner],
+                        [x, x], [y+inner, y+outer],
                         color='#ff0000', lw=0.55, linestyle='-', solid_capstyle='butt',
                         scalex=False, scaley=False)
                 limit = .26*side*scale
@@ -582,6 +588,7 @@ def compare(b,d,ref,out,tan,scale,rec,stem,label):
 # Released scripts whose input selection and Drizzle settings were checked
 # against this release. Unknown versions may be replotted but not resumed.
 COMPATIBLE_SCRIPTS = {
+    '6873531c954b0884ab4a2b296c5d67215bed34f4746514faffb381411a7e7ecf',
     '1fea16376b63be3a2617a9c69021878524a351a9f6850e53f8acd72834c53887',
     'c4e764e269cfd5f3a6c3e395e924bfc2a383e7ef041b89de58107216a6e0c002',
     '4bce8c9d27ff24f83d192c2e987b2ef311f0156fb9706fbaef6fbc0a0fd44a62',
