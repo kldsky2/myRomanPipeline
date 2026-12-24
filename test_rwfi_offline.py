@@ -121,6 +121,36 @@ class Offline(unittest.TestCase):
         self.assertIn('Coordinate mismatch', self.cli(MOSAIC, 2, '11', *args[1:]))
         self.assertIn('not allowed', self.cli(MOSAIC, 2, *args, '--overwrite'))
 
+    def test_rgb_recipes(self):
+        from wfi_rgb import recipes
+        six = 'F062 F106 F129 F158 F184 F213'.split()
+        modes, skipped = recipes(six, mode='all')
+        self.assertFalse(skipped)
+        self.assertEqual(list(modes), ['nir','wide','galactic','multi'])
+        self.assertEqual(recipes(six)[0]['nir'], (('F213',),('F158',),('F106',)))
+        self.assertEqual(recipes(six, ['F106','F184','F062'])[0]['custom'],
+                         (('F106',),('F184',),('F062',)))
+        self.assertEqual(recipes(six[:2]), ({},{}))
+        self.assertEqual(recipes(six[:3], mode='all')[0]['auto'], (('F129',),('F106',),('F062',)))
+        with self.assertRaises(ValueError): recipes(six, ['F213','F213','F106'])
+        with self.assertRaises(ValueError): recipes(six[:3], mode='nir')
+
+    def test_rgb_selected_mask_and_order(self):
+        from wfi_rgb import render_maps
+        from PIL import Image
+        from unittest.mock import patch
+        from matplotlib.figure import Figure
+        data = {k:np.zeros((12,12),dtype='f') for k in ('F062','F106','F158','F213')}
+        data['F062'][0,0] = np.nan
+        data['F158'][2,2] = np.nan
+        for i,b in enumerate(('F106','F158','F213')): data[b][1,i] = 10.
+        with patch.object(Figure, 'savefig'):
+            render_maps(data,self.cwd,.22,None,'Test', ['F106','F158','F213'])
+        with Image.open(self.cwd/'RGB_clean.png') as im: rgba=np.array(im)[::-1]
+        self.assertEqual(rgba[0,0,3],255)
+        self.assertEqual(rgba[2,2,3],0)
+        np.testing.assert_array_equal(rgba[1,:3,:3].argmax(1),[0,1,2])
+
     def test_context(self):
         for module in (load(MOSAIC), load(ROOT / 'official_core.py')):
             count = module._official_coverage

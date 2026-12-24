@@ -103,7 +103,7 @@ def _comparisons(root, dest, stage, sky, scale, grid, label, bands, refs):
     return done, skipped
 
 
-def plot_only(out, ra, dec, stage):
+def plot_only(out, ra, dec, stage, rgb=None, rgb_mode='auto'):
     """Return a fresh plot directory; never resume or modify a calibration run."""
     root = Path(out).resolve(strict=True)
     cfg = json.loads((root / 'config.json').read_text(encoding='utf8'))
@@ -117,6 +117,7 @@ def plot_only(out, ra, dec, stage):
     refs = _manifest(cfg.get('l3_files', []), stage, 3)
     if not bands or set(refs.values()) - bands.keys():
         raise ValueError('Missing or inconsistent mosaic bands in config.json')
+    stage.recipes(bands, rgb, rgb_mode)
     missing = [b + '.fits' for b in sorted(bands) if not (root / (b + '.fits')).is_file()]
     if missing:
         raise ValueError('Missing completed band FITS: ' + ', '.join(missing))
@@ -141,11 +142,12 @@ def plot_only(out, ra, dec, stage):
     matplotlib.use('Agg')
     label = coord.label(*sky)
     dest = Path(tempfile.mkdtemp(prefix='plots_', dir=root))
-    stage.render_maps(maps, dest, scale, target, label)
+    stage.render_maps(maps, dest, scale, target, label, rgb, rgb_mode)
     stage.plates1(maps, weights, counts, dest, scale, target, label)
     del maps, weights, counts
     done, skipped = _comparisons(root, dest, stage, sky, scale, grid, label, bands, refs)
     report = dict(ra=sky[0], dec=sky[1], scale=scale, shape=grid[0], target_xy_zero_based=target,
+                  rgb_config=json.loads((dest/'rgb_config.json').read_text()),
                   bands=sorted(bands), stats=stats, rgb=len(bands) >= 3, comparisons=done,
                   skipped_l3=skipped, plots=sorted(p.name for p in dest.iterdir()
                                                   if p.suffix in ('.png', '.pdf')))

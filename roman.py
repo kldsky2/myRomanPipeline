@@ -46,6 +46,9 @@ Inputs and outputs:
   --archive       Force MAST discovery instead of local selection. Remote data
                   access requires MastMissions.get_product. Do not mix with --local.
   --l3 DIR        Compare local mosaics to coadds in DIR (mosaic only).
+  --rgb R G B     Display exactly these three bands, in red/green/blue order.
+  --rgb-mode MODE auto (default), nir, wide, galactic, multi or all.
+                  RGB options work with preview, mosaic and mosaic --plot-only.
   --plot-only     Redraw a mosaic offline from saved FITS into a new plots_* folder.
   --resume        Reuse verified bands with matching inputs and compatible code.
   --overwrite     Back up the previous mosaic directory and start a fresh reduction.
@@ -75,6 +78,9 @@ Examples (run from any project directory; edit the paths for your system):
 
   # Redraw without reading exposures or contacting MAST.
   python "$R" mosaic 177.00003001549 -62.20691022592 --out ./mosaic --plot-only
+
+  python "$R" mosaic 267.278701 -27.542513 --out ./mosaic --plot-only --rgb F213 F158 F106
+  python "$R" mosaic 267.278701 -27.542513 --out ./mosaic --plot-only --rgb-mode all
 
   # Query MAST for L2 candidates (network required).
   python "$R" 315.89876969225 45.75153283211 --archive --plan

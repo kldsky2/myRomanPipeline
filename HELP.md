@@ -74,6 +74,28 @@ python ~/myRomanPipeline/roman.py mosaic 267.278701 -27.542513 --out ./mosaic --
 
 Use the original coordinates. The directory must contain config.json and every completed band FITS, not just review.zip. Do not pass --archive, --scale, --filters or input paths. No MAST lookup, raw exposures, romancal execution or Drizzle is needed. Read the printed `Plots:` path: each run creates a fresh `plots_*` folder with images, plot_report.json and plots.zip. RGB requires at least three bands. L3 plots require the cached comparison FITS and metrics JSON; missing comparisons are reported. The red cross spans 0.8 arcsec tip to tip on each axis with a 0.2 arcsec central gap.
 
+### Choose RGB channels independently of the science filters
+
+`--filters` selects exposures during reduction. `--rgb RED GREEN BLUE` controls only the displayed channels; order matters. `--rgb-mode` selects a recipe instead. Both options work with `preview`, `mosaic` and `mosaic --plot-only`. Keep all files from the checkout together, including `wfi_rgb.py`.
+
+```bash
+# Use a completed six-band directory; keep every FITS and all monochrome plots.
+python ~/myRomanPipeline/roman.py mosaic 267.278701 -27.542513 --out ./mosaic --plot-only --rgb F213 F158 F106
+# Render all applicable presets side by side, without running Drizzle again.
+python ~/myRomanPipeline/roman.py mosaic 267.278701 -27.542513 --out ./mosaic --plot-only --rgb-mode all
+```
+
+| Mode | Red | Green | Blue |
+|---|---|---|---|
+| nir | F213 | F158 | F106 |
+| wide | F213 | F158 | F062 |
+| galactic | F184 + F213 | F158 | F062 + F106 |
+| multi | F184 + F213 | F129 + F158 | F062 + F106 |
+
+`auto` (default) uses nir when possible, otherwise longest, middle (longer middle for an even count) and shortest by filter number. Fewer than three filters give monochrome output only in auto mode. Explicit recipes require all listed filters; a custom triplet requires distinct bands. `all` skips unavailable presets, falling back to auto if none fit. `RGB.png`, `RGB_clean.png` and the RGB zoom use the primary recipe. `all` also produces named RGB images and `RGB_Comparison.pdf` / `.png`. The comparison sheet uses a shared bounding box around the union of visible areas, without markers; individual plates retain the full grid and marker. See `rgb_config.json` for weights, selected bands, skipped options and common pixel counts.
+
+Each participating filter must be valid at a displayed pixel. Only the selected filters constrain the RGB footprint. Grouped channels average independently stretched intensities, not physical fluxes. The recipes are display choices, not official photometric calibrations. A red marker shows the requested position even if that position has no usable coverage.
+
 ### Start over safely
 
 New runs accept a missing or empty output directory. A nonempty directory is protected by default. Use only one mode at a time, and never run concurrent writers on the same output directory.
@@ -90,6 +112,6 @@ python "$R" mosaic 177.00003001549 -62.20691022592 --local "$DATA" --filters F15
 python "$R" mosaic 177.00003001549 -62.20691022592 --local "$DATA" --filters F158 --scale 0.5 --no-l3 --out ./mosaic --resume
 ```
 
-Keep the same coordinates, scale, inputs, L3 settings and romancal version. Resume accepts the current script or the explicitly checked versions cbaa670, 19ae9ec, 60893fa and c6b8bb2. It rebuilds the grid, reuses validated band FITS and runs missing bands and requested comparisons. It may access MAST. The original config.json stays intact; resume.json records the new invocation settings. For metadata review only, pass `--script /path/to/original/wfi_stage1.py` to `review`. Do not edit the recorded hash. The review checks metadata, not photometric accuracy.
+Keep the same coordinates, scale, inputs, L3 settings and romancal version. Resume accepts the current script or the explicitly checked versions cbaa670, 19ae9ec, 60893fa, c6b8bb2 and 6b823cf. It rebuilds the grid, reuses validated band FITS and runs missing bands and requested comparisons. It may access MAST. The original config.json stays intact; resume.json records the new invocation settings. For metadata review only, pass `--script /path/to/original/wfi_stage1.py` to `review`. Do not edit the recorded hash. The review checks metadata, not photometric accuracy.
 
 For individual arguments, run `python "$R" STAGE --help` with `l2`, `preview`, `core`, `mosaic` or `review` in place of `STAGE`.

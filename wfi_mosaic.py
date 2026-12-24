@@ -145,141 +145,7 @@ def project_frame(source, remote, ra, dec, scale):
         stack.callback(dm.close)
         return _wfi_project(dm, name, ra, dec, scale)
 
-def render_maps(maps, out, scale, target, label):
-    """Render background-subtracted, lower-origin WFI maps without resampling the clean RGB."""
-    import json
-    import re
-    import numpy as np
-    from PIL import Image
-    from matplotlib.figure import Figure
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
-    from matplotlib import rc_context
-
-    if not maps or any(not re.fullmatch(r'F\d{3}[A-Z]?', k) for k in maps):
-        raise ValueError('Expected WFI imaging filter names')
-    names = sorted(maps, key=lambda k: (int(k[1:4]), k))
-    shape = maps[names[0]].shape
-    if len(shape) != 2 or not all(shape) or any(m.shape != shape for m in maps.values()):
-        raise ValueError('Expected matching nonempty 2D arrays')
-    h, w = shape
-    scale = float(scale)
-    if not np.isfinite(scale) or scale <= 0:
-        raise ValueError('Invalid arcsec/pixel')
-    if target is not None:
-        tx, ty = map(float, target)
-        if not np.isfinite([tx, ty]).all():
-            raise ValueError('Invalid target')
-        target = (tx, ty)
-
-    wave = np.array([int(k[1:4]) for k in names])
-    t = (wave-wave.min()) / max(1, int(np.ptp(wave)))
-    anchors = [[.04,.17,1], [0,.87,1], [.15,1,.21], [1,.53,.02], [1,.06,.02]]
-    colors = np.array([np.interp(t, np.linspace(0,1,5), c) for c in zip(*anchors)]).T
-    weights = colors / colors.sum(axis=0)
-    rgb = np.zeros((h,w,3), 'f') if len(names) >= 3 else None
-    common = np.ones(shape, bool)
-    meta = dict(label=label, arcsec_per_pixel=scale, target_xy_zero_based=target,
-                origin='lower left; PNG rows stored north first', shape_yx=shape,
-                coverage='finite per band; RGB requires all bands; transparent clean, slate annotated',
-                stretch='u=asinh(max(value,0)/soft)/asinh(white/soft); display=0.025+0.965*tanh(1.45*u)',
-                soft_rule='max(4*MAD*1.4826,white/1e6); white=max(p99.95,20*sigma,0.001*peak) or 1',
-                mixing='weighted sum of stretched bands per channel; RGB only for >=3 filters', bands={})
-
-    def plate(stem, image, legend, valid):
-        # Keep all annotations except the target plus sign outside the data.
-        width = max(1200, w)
-        height = round(width*h/w)
-        dpi = width / 7.5
-        top, bottom = round(.083*width), round(.105*width)
-        total = height + top + bottom
-        bg, ink, accent = '#0b1018', '#e5eef6', '#ffcf72'
-        fig = Figure(figsize=(width/dpi, total/dpi), dpi=dpi, facecolor=bg)
-        FigureCanvasAgg(fig)
-        ax = fig.add_axes([0,bottom/total,1,height/total], facecolor='#344052')
-        ax.set(xticks=[], yticks=[], xlim=(-.5,w-.5), ylim=(-.5,h-.5))
-        for spine in ax.spines.values():
-            spine.set_visible(False)
-        ax.imshow(image, origin='lower', interpolation='nearest', aspect='auto')
-        def text(x, y, s, size=9, color=ink, align='left'):
-            return fig.text(x, y/total, s, color=color, fontsize=size, va='center', ha=align)
-        title = text(.02, total-top*.34, label, 12)
-        title.set_fontsize(min(12, 12*.77*width/max(1,title.get_window_extent().width)))
-        text(.98, total-top*.34, stem, 11, accent, 'right')
-        for i, (key, color) in enumerate(legend):
-            text(.02+i*.96/len(legend), total-top*.76, key, 8, color)
-        # Compass and angular ruler share the same physical scale as the panel.
-        footer = fig.add_axes([0,0,1,bottom/total], frameon=False, xticks=[], yticks=[])
-        footer.set(xlim=(0,1), ylim=(0,1))
-        for dest in [( .09,.81), (.041,.31)]:
-            footer.annotate('', dest, (.09,.31), arrowprops=dict(arrowstyle='->',color=ink,lw=1))
-        text(.102,.79*bottom,'N'); text(.021,.31*bottom,'E')
-        limit = .22*w*scale
-        unit = 3600 if limit >= 3600 else 60 if limit >= 60 else 1
-        base = 10.**np.floor(np.log10(limit/unit))
-        length = max(v*base for v in (1,2,5) if v*base <= limit/unit*(1+1e-12))
-        half = length*unit/(2*w*scale)
-        footer.plot([.29-half,.29+half],[.32,.32], color=ink, marker='|', lw=1)
-        text(.29,.68*bottom, f'{length:g} '+{1:'arcsec',60:'arcmin',3600:'deg'}[unit], align='center')
-        text(.98,.32*bottom, f'Slate: no coverage   /   {valid/(w*h):.1%} covered', 8, '#b6c6d9','right')
-        if target is not None:
-            inside = -.5 <= tx < w-.5 and -.5 <= ty < h-.5
-            note = '' if inside else ' (off field)'
-            if inside:
-                if not image[int(ty+.5),int(tx+.5),3]:
-                    note = ' (no coverage)'
-                # Four arms span 0.8 arcsec with a 0.2 arcsec central gap.
-                inner, outer = 0.1 / scale, 0.4 / scale
-                ax.plot([tx-outer, tx-inner], [ty, ty],
-                        [tx+inner, tx+outer], [ty, ty],
-                        [tx, tx], [ty-outer, ty-inner],
-                        [tx, tx], [ty+inner, ty+outer],
-                        color='#ff0000', lw=0.55, linestyle='-', solid_capstyle='butt',
-                        scalex=False, scaley=False)
-            text(.98,.69*bottom,f'Target: ({tx:.1f}, {ty:.1f}) px'+note,8,accent,'right')
-        fig.savefig(out/(stem+'.png'), dpi=dpi)
-        fig.savefig(out/(stem+'.pdf'), dpi=dpi)
-        fig.clear()
-
-    with rc_context({'pdf.fonttype':42, 'font.family':'DejaVu Sans', 'text.usetex':False,
-                     'text.parse_math':False, 'savefig.bbox':None, 'savefig.transparent':False,
-                     'savefig.facecolor':'auto'}):
-        frame = np.empty((h,w,4), np.uint8)
-        for i, key in enumerate(names):
-            m = maps[key]
-            ok = np.isfinite(m)
-            common &= ok
-            a = m[ok]
-            if a.size:
-                median, high = np.percentile(a, [50,99.95])
-                sigma = float(1.4826*np.median(np.abs(a-float(median))))
-                white = max(float(high),20*sigma,.001*float(a.max()),0.) or 1.
-            else:
-                sigma, white = 0., 1.
-            soft = max(4*sigma,white/1e6)
-            meta['bands'][key] = dict(finite=int(a.size), sigma=sigma, white=white, soft=soft,
-                                      color=colors[i].tolist(), rgb_weight=weights[i].tolist())
-            del a
-            u = np.where(ok,m,0).astype('f',copy=False)
-            np.maximum(u,0,out=u)
-            u /= soft
-            np.arcsinh(u,out=u)
-            u *= 1.45/np.arcsinh(white/soft)
-            np.tanh(u,out=u)
-            u *= .965
-            u += .025
-            if rgb is not None:
-                for j in range(3):
-                    rgb[...,j] += u*float(weights[i,j])
-            frame[...,:3] = np.rint(255*u)[...,None]
-            frame[...,3] = ok*255
-            plate(key,frame,[('Monochrome   /   North up, east left', '#b6c6d9')],int(ok.sum()))
-        if rgb is not None:
-            frame[...,:3] = np.rint(rgb*255)
-            frame[...,3] = 255
-            frame[~common] = 0
-            Image.fromarray(frame[::-1]).save(out/'RGB_clean.png')
-            plate('RGB',frame,list(zip(names,.32+.68*colors)),int(common.sum()))
-    (out/'stretch.json').write_text(json.dumps(meta,indent=2,allow_nan=False)+'\n',encoding='utf-8')
+from wfi_rgb import add_rgb, render_maps, recipes
 
 import argparse,json,sys
 from pathlib import Path
@@ -309,6 +175,7 @@ Examples:
     p.add_argument('--out',type=Path,help='Directory that does not yet exist (default: coordinate-based preview path).')
     p.add_argument('--local',nargs='+',metavar='PATH',help='Read local L2 *_cal.asdf files or a directory instead of finding and opening products through MAST.')
     p.add_argument('--scale',type=float,default=.3,help='TAN pixel size in arcsec/pixel (0.18 to 3; default: 0.3). Increase to fit the 18-million-pixel mosaic limit.')
+    add_rgb(p)
     o=p.parse_args()
     ra,dec=o.ra,o.dec
     if not (0<=ra<360 and -90<=dec<=90):p.error('Invalid ICRS coordinates')
@@ -316,6 +183,8 @@ Examples:
     import coord
     files=coord.resolve(ra,dec,local=o.local,filters=o.filters,level=2)
     if not files:p.error('No WFI L2 coverage at these coordinates and filters')
+    try:recipes({coord.band(f,2) for f in files},o.rgb,o.rgb_mode)
+    except ValueError as exc:p.error(str(exc))
     out=o.out or coord.output(ra,dec,'preview')
     if len(set(Path(f).name for f in files))!=len(files):p.error('Duplicate products')
     out.mkdir(parents=True,exist_ok=False);stack=[];info=[];maps={}
@@ -343,6 +212,6 @@ Examples:
         hd=fits.PrimaryHDU(total,header=hdr);hd.header['BUNIT']=units.pop()
         fits.HDUList([hd,fits.ImageHDU(wt,header=hdr,name='NPIX'),fits.ImageHDU(n,header=hdr,name='NEXP')]).writeto(out/(band+'.fits'),checksum=True)
         qa[band]=dict(inputs=len(parts),covered=int((n>0).sum()),overlap=int((n>1).sum()));print(band,qa[band],flush=True)
-    stack.clear();render_maps(maps,out,o.scale,(-x0,-y0),coord.label(ra,dec))
+    stack.clear();render_maps(maps,out,o.scale,(-x0,-y0),coord.label(ra,dec),o.rgb,o.rgb_mode)
     (out/'summary.json').write_text(json.dumps(dict(ra=ra,dec=dec,argv=sys.argv,bands=qa,shape=[H,W]),indent=2));print('DONE',out)
 if __name__=='__main__':main()
