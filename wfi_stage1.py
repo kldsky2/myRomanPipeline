@@ -605,8 +605,9 @@ Restart:
 Examples:
   python wfi_stage1.py 177.00003001549 -62.20691022592 --filters F158 --out stage1_auto
   python wfi_stage1.py 177.00003001549 -62.20691022592 --filters F158 --l2 ./L2 --l3 ./L3 --out stage1_local""")
-    p.add_argument('ra',type=float,help='ICRS right ascension in decimal degrees (0 <= RA < 360).')
-    p.add_argument('dec',type=float,help='ICRS declination in decimal degrees (-90 to +90 inclusive).')
+    from coord import coordinate_float
+    p.add_argument('ra',type=coordinate_float,help='ICRS right ascension in decimal degrees (0 <= RA < 360).')
+    p.add_argument('dec',type=coordinate_float,help='ICRS declination in decimal degrees (-90 to +90 inclusive).')
     p.add_argument('--filters',nargs='+',type=str.upper,help='Select one or more imaging filters, e.g. F158 F184 (default: all matching bands).')
     p.add_argument('--out',type=Path,help='New output directory (default: coordinate-based stage1 path). Use --resume for an existing run.')
     p.add_argument('--l2',type=Path,metavar='DIR',help='Read local L2 *_cal.asdf images instead of querying MAST. With all-local L2, L3 comparison is off unless --l3 is given.')

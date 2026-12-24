@@ -62,6 +62,22 @@ class Offline(unittest.TestCase):
         self.assertIsNone(row['ap_sum'])
         self.assertIsNone(row['ap_sigma'])
 
+    def test_unicode_minus(self):
+        import coord
+        dec = '\u221227.542513'
+        self.assertEqual(coord.coordinate_float(dec), -27.542513)
+        self.assertEqual(coord.coordinate_float('-27.542513'), -27.542513)
+        with self.assertRaises(ValueError):
+            coord.coordinate_float('27\u221254')
+        # An empty local tree exercises both CLIs without making an archive request.
+        for args in [('267.278701', dec), ('--ra', '267.278701', '--dec', dec)]:
+            msg = self.cli(ROOT / 'roman.py', 1, *args, '--local', '.', '--plan')
+            self.assertIn('No matching L2 coverage', msg)
+
+    def test_unicode_minus_bounds(self):
+        msg = self.cli(L2, 2, '267.278701', '\u221291', '--local', '.', '--plan')
+        self.assertIn('Invalid ICRS', msg)
+
     def test_coordinates(self):
         import coord
         self.assertTrue(coord.inside((0.,0.), 'POLYGON ICRS 359 -1 1 -1 1 1 359 1'))

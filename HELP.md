@@ -2,6 +2,16 @@
 
 Keep the Python files together. You can work in any directory. The examples use Bash or Zsh and assume an active Python environment with the Roman dependencies. Use `jwst_analysis` for local screening and previews on this workstation. For `core` or `mosaic`, switch to a compatible environment with `romancal` before running the command. All stages use the same interpreter as the launcher.
 
+## Coordinates copied from a paper or catalog
+
+RA and Dec use ICRS decimal degrees. Both `−27.542513` (Unicode minus, U+2212) and `-27.542513` (ASCII) mean the same southern declination. For a Nexus checkout in `~/myRomanPipeline`, list candidate products without starting reduction:
+
+```bash
+python ~/myRomanPipeline/roman.py 267.278701 −27.542513 --plan --archive
+```
+
+Archive discovery needs a working connection to MAST. To test the parser offline, run `python ~/myRomanPipeline/roman.py test`. For older mosaics, use the original script version for `--resume` and checksum-based review.
+
 ## Quick start: local data
 
 Run these commands in a new working directory. Change `DATA` to point to your own L2 files. The example coordinates are not program defaults. Replace both values together when changing fields.

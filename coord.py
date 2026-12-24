@@ -9,6 +9,12 @@ LIST_API = 'https://mast.stsci.edu/search/roman/api/v0.1/list_products'
 PREFIX = 'mast:ROMAN/product/'
 class Invalid(ValueError): pass
 
+def coordinate_float(value):
+    """Accept a leading Unicode minus sign in coordinate strings."""
+    if isinstance(value, str) and value.startswith('\u2212'):
+        value = '-' + value[1:]
+    return float(value)
+
 def check(ok, why):
     if not ok: raise Invalid(why)
 

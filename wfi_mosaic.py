@@ -298,8 +298,9 @@ Restart:
 Examples:
   python wfi_mosaic.py 177.00003001549 -62.20691022592 --filters F158 --out preview_auto
   python wfi_mosaic.py 177.00003001549 -62.20691022592 --filters F158 --local ./L2 --out preview_local""")
-    p.add_argument('ra',type=float,help='ICRS right ascension in decimal degrees (0 <= RA < 360).')
-    p.add_argument('dec',type=float,help='ICRS declination in decimal degrees (-90 to +90 inclusive).')
+    from coord import coordinate_float
+    p.add_argument('ra',type=coordinate_float,help='ICRS right ascension in decimal degrees (0 <= RA < 360).')
+    p.add_argument('dec',type=coordinate_float,help='ICRS declination in decimal degrees (-90 to +90 inclusive).')
     p.add_argument('--filters',nargs='+',type=str.upper,help='Select one or more imaging filters, e.g. F158 F184 (default: all matching bands).')
     p.add_argument('--out',type=Path,help='Directory that does not yet exist (default: coordinate-based preview path).')
     p.add_argument('--local',nargs='+',metavar='PATH',help='Read local L2 *_cal.asdf files or a directory instead of finding and opening products through MAST.')

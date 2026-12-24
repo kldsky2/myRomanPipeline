@@ -152,11 +152,12 @@ Examples (replace ./input with your L2 directory):
 """
     p = argparse.ArgumentParser(description=description, allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=examples)
+    from coord import coordinate_float
     legacy = stage == 'l2'
     for key in ('ra', 'dec'):
-        p.add_argument(key, type=float, nargs='?' if legacy else None, help='ICRS right ascension in degrees [0, 360)' if key == 'ra' else 'ICRS declination in degrees [-90, 90]')
+        p.add_argument(key, type=coordinate_float, nargs='?' if legacy else None, help='ICRS right ascension in degrees [0, 360)' if key == 'ra' else 'ICRS declination in degrees [-90, 90]')
         if legacy:
-            p.add_argument('--'+key, dest='old_'+key, type=float, metavar=key.upper(), help='Legacy coordinate option; supply both --ra and --dec')
+            p.add_argument('--'+key, dest='old_'+key, type=coordinate_float, metavar=key.upper(), help='Legacy coordinate option; supply both --ra and --dec')
     group = p.add_mutually_exclusive_group()
     group.add_argument('--local', nargs='+', metavar='PATH', help='Local files or directories instead of MAST')
     if legacy:
