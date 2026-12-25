@@ -2,6 +2,28 @@
 
 Keep the Python files together. You can work in any directory. The examples use Bash or Zsh and assume an active Python environment with the Roman dependencies. Use `jwst_analysis` for local screening and previews on this workstation. For `core` or `mosaic`, switch to a compatible environment with `romancal` before running the command. All stages use the same interpreter as the launcher.
 
+## Dual PSF photometry: `phot`
+
+```bash
+R=~/myRomanPipeline/roman.py
+python "$R" phot 267.278701 -27.542513 --radius 30 --plan
+python "$R" phot 267.278701 -27.542513 --radius 30 --out ./photometry
+# Offline archive-product comparison on mounted files; smaller initial field
+python "$R" phot 267.278701 -27.542513 --radius 3 --local ./L2 --l4 ./L4 --official archive --filters F158 --limit 5 --out ./test_f158
+```
+
+Use an empty or new output path. The default radius is 3 arcsec; maximum 30. The center must fall in each selected L2. The field is not guaranteed to be fully covered. Local discovery follows the other stages; specify `--local` for reproducibility. A sibling L4 tree or co-located files are detected automatically. `--archive` forces MAST discovery; `--plan` lists candidate L2 only. Remote mode uses `MastMissions.get_product` or the Roman product endpoint on older astroquery. It requires authorized access and temporary space for full selected inputs. Remote staging paths in inputs.csv expire on exit. No passwords or tokens belong in command arguments.
+
+Use a Roman environment with numpy, scipy (cg with rtol), astropy, asdf, gwcs, roman_datamodels, pandas, pyarrow and matplotlib. The native kernel currently checks RomanCal **1.2.0** WFI imaging L2 in DN/s before FluxStep, with completed calibrations. It rejects other calibration versions, unsupported units, inadequate reference stars, poor registration and excessive memory demands. Start small in dense fields. `--limit` controls only the source atlas (nearest 20 by default), not the fit; `--no-figures` retains all tables.
+
+1. CrowdScope searches independently on the native L2 exposures, without catalog seeds. Frame-specific empirical PSFs, relative translations to the first frame, iterative residual peaks (up to five passes), shared positions and signed per-frame sparse fits. This general implementation is not bit-identical to an older target-specific pipeline. IDs are run-local. Amplitudes are converted using local pixel solid angle and photometric conversion. They are finite-template estimates, not infinite-aperture fluxes. Errors are conditional. A forced measurement is not a fresh detection.
+2. `--official auto` uses same-parent L4 first. If unavailable or invalid it tries RomanCal `SourceCatalogStep` per full exposure; this can be expensive and requires romancal and accessible CRDS references. `--official archive` disables that fallback. `--official rerun` ignores existing catalogs. Archive and rerun are distinct in the log. No multiband or time-domain pipeline is assumed. Missing references are not non-detections. Check `summary.json`: COMPLETE refers to input processing only, PARTIAL means a reference or requested reconstruction is missing; no usable official catalog is a nonzero failure. Check official/availability.csv for each file and errors.
+3. Compare native-exposure catalog `ra,dec` by unique mutual nearest neighbor within `--match 0.10` arcsec. Multiple neighbors are flagged. The strict diagnostic requires no ambiguity, valid CrowdScope coverage, positive errors, both S/N >= 5 and zero PSF, warning and both image flags. A/B: strict pairs within/outside `--tolerance 0.20` of unit flux ratio (a review rule, not a statistical significance test). C/D: unpaired CrowdScope position / official record; E: review, including missing reference. Do not infer completeness or true counterparts from these labels.
+
+Outputs: `catalog.csv` is the distance-sorted CrowdScope master with per-class counts (B before A; C only if no mutual association, otherwise E). `photometry.csv` is the full outer comparison including D, keyed by file and source_id or official label. `comparison/` contains matches and per-filter summaries. `official/` and `crowdscope/` contain branch tables, coverage and fit diagnostics. `figures/` contains native exposure overlays, per-source cutouts and signed fluxes by exposure, and strict-pair comparisons. Blank cells represent missing values. Rows in other filters can refer to the same star.
+
+Optional `--epsf-dir DIR`: search a local CRDS tree for the exact historical ePSF named by each L4. Requires romancal 1.2.0. Produces five-panel comparisons for selected interior sources when a reconstruction is available. Uses default jitter matching and unflagged positive L4 PSFs, with a shared CrowdScope background. This is a reconstruction, not an archived official residual or a fair test of independent predictive accuracy. Never infer a missing source from a residual alone.
+
 ## Coordinates copied from a paper or catalog
 
 RA and Dec use ICRS decimal degrees. Both `−27.542513` (Unicode minus, U+2212) and `-27.542513` (ASCII) mean the same southern declination. For a Nexus checkout in `~/myRomanPipeline`, list candidate products without starting reduction:

@@ -5,7 +5,7 @@ from pathlib import Path
 import coord
 
 ROOT = Path(__file__).resolve().parent
-TOOLS = dict(l2='roman_l2.py', preview='wfi_mosaic.py', core='official_core.py',
+TOOLS = dict(phot='roman_phot.py', l2='roman_l2.py', preview='wfi_mosaic.py', core='official_core.py',
              mosaic='wfi_stage1.py', review='review_mosaic.py', test='test_rwfi_offline.py')
 
 
@@ -19,7 +19,7 @@ def main():
             print('''Roman WFI | Coordinate-based imaging tools
 
 Usage:
-  python roman.py [l2|preview|core|mosaic|review] RA DEC [options]
+  python roman.py [l2|preview|core|mosaic|phot|review] RA DEC [options]
   python roman.py test
   python roman.py STAGE --help
 
@@ -32,6 +32,8 @@ Stages:
   preview  Make a quick binned image, not a Drizzle science product.
   core     Run ResampleStep by filter. Requires romancal.
   mosaic   Run MosaicPipeline on a common grid. Requires romancal.
+  phot     Independent CrowdScope search and official per-exposure PSF comparison.
+           --radius ARCSEC, --l4 DIR, --official auto|archive|rerun, --plan.
   review   Check an existing mosaic's metadata, not the pixel values.
   test     Run offline software tests without sky coordinates.
 
@@ -84,6 +86,9 @@ Examples (run from any project directory; edit the paths for your system):
 
   # Query MAST for L2 candidates (network required).
   python "$R" 315.89876969225 45.75153283211 --archive --plan
+
+  # Compare official catalogs and independently fitted PSF photometry.
+  python "$R" phot 267.278701 -27.542513 --radius 30 --out ./photometry
 
   # Run the offline tests.
   python "$R" test''')

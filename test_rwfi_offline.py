@@ -43,6 +43,33 @@ class Offline(unittest.TestCase):
         for path in (PREVIEW, L2):
             self.assertIn('--local', self.cli(path, 0, '--help'))
 
+    def test_phot_entry(self):
+        self.assertIn('--official', self.cli(ROOT/'roman.py',0,'phot','--help'))
+        self.assertIn('radius',self.cli(ROOT/'roman.py',2,'phot','10','−20','--radius','0'))
+        (self.cwd/'keep').write_text('keep')
+        self.assertIn('empty',self.cli(ROOT/'roman.py',1,'phot','10','-20','--out','.'))
+        self.assertEqual((self.cwd/'keep').read_text(),'keep')
+
+    def test_phot_classes(self):
+        from phot_compare import assess
+        c=dict(flag='OK',flux_njy=99.,err_njy=2.)
+        o=dict(psf_flags=0,image_flags=0,image_flags2=0,warning_flags=0,psf_flux=100.,psf_flux_err=3.)
+        for x,y,expected in [(c,o,'A'),(dict(c,flux_njy=70),o,'B'),(c,None,'C'),(None,o,'D'),
+                             (c,dict(o,psf_flags=1),'E'),(dict(c,flag='LOW_COVERAGE'),o,'E')]:
+            self.assertEqual(assess(x,y,False,True,.2)[0],expected)
+        self.assertEqual(assess(c,None,False,False,.2)[0],'E')
+        self.assertFalse(assess(c,o,True,True,.2)[1])
+
+    def test_phot_sky(self):
+        from phot_compare import pair_indices
+        from astropy.coordinates import SkyCoord
+        c=SkyCoord([359.999999,0.000004],[0.,0.],unit='deg')
+        o=SkyCoord([0.],[0.],unit='deg')
+        pairs,a,b=pair_indices(c,o,.1)
+        self.assertEqual(list(pairs),[0]);self.assertEqual(len(b[0]),2)
+        self.assertAlmostEqual(pairs[0][1],.0036,places=6)
+        self.assertFalse(pair_indices(c,o[:0],.1)[0])
+
     def test_preview_scale(self):
         text = self.cli(PREVIEW, 2, '0', '0', '--local', 'missing', '--scale', '0', '--out', 'out')
         self.assertIn('arcsec/pixel', text)
