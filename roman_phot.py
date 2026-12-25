@@ -41,9 +41,21 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     p.add_argument('--plot-only',action='store_true',help='Rebuild reports under an existing --out, using its method and radius')
     p.add_argument('--diagnostics',action='store_true',help='Also create native exposure and individual fit diagnostics (requires L2)')
     select_ids=p.add_mutually_exclusive_group()
-    select_ids.add_argument('--sources',nargs='+',metavar='ID',help='CrowdScope IDs in display order, e.g. C000023 C000056')
+    select_ids.add_argument('--sources',nargs='+',metavar='ID',help='CrowdScope IDs in display order, e.g. S0001 C000056')
     select_ids.add_argument('--source-file',type=Path,help='One ID per line or CSV with source_id,alias')
+    p.add_argument('--distance-min',type=float,help='Inclusive minimum separation for source plots (arcsec)')
+    p.add_argument('--distance-max',type=float,help='Inclusive maximum separation for source plots (arcsec)')
     o=p.parse_args()
+    o.interval=None
+    if o.distance_min is not None or o.distance_max is not None:
+        import math
+        lo=0. if o.distance_min is None else o.distance_min
+        hi=o.distance_max
+        if not math.isfinite(lo) or lo<0 or (hi is not None and (not math.isfinite(hi) or hi<lo)):
+            p.error('Require finite 0 <= distance-min <= distance-max')
+        if o.sources or o.source_file or o.method in ('l4','official') or o.plan or o.no_figures or o.diagnostics or o.epsf_dir:
+            p.error('Distance cuts require standard CrowdScope plots without explicit IDs')
+        o.interval=(lo,hi)
     o.selection=None
     if o.sources or o.source_file:
         if o.method in ('l4','official') or o.no_figures or o.plan or o.diagnostics or o.epsf_dir:
@@ -146,20 +158,25 @@ def execute(o,out,products,cache,summary):
                 stats.append(dict(reference=key,band=band,official_rows=int(v.label.count()),mutual=int(v.sep_arcsec.count()),
                                   strict=len(rat),median_ratio=float(rat.median()) if len(rat) else None))
         phot=pd.concat(rows,ignore_index=True)
-        phot[phot.status=='mutual'].to_csv(out/'comparison'/'matches.csv',index=False)
         pd.DataFrame(stats).to_csv(out/'comparison'/'bands.csv',index=False)
         summary['bands']=stats
         if o.method=='all':
             compare_references(refs,logs,o,out)
             if not any(x['available'] for x in summary['branches'].values()):
                 raise ValueError('Both reference branches unavailable; see availability tables')
+    if do_crowd:
+        from phot_rank import ranked,attach
+        cat=ranked(cat).drop(columns='display')
+        phot=attach(phot,cat)
+        attach(crowd,cat).to_csv(out/'crowdscope'/'photometry.csv',index=False)
+        if branches:phot[phot.status=='mutual'].to_csv(out/'comparison'/'matches.csv',index=False)
     cat.to_csv(out/'catalog.csv',index=False);phot.to_csv(out/'photometry.csv',index=False)
     summary['status']='PARTIAL' if partial else 'COMPLETE'
     summary['figures']='skipped'
     if not o.no_figures:
         from phot_report import report
         summary['figures']='failed'
-        report(out,out/'figures',summary,o.limit,o.selection)
+        report(out,out/'figures',summary,o.limit,o.selection,o.interval)
         if do_crowd and (o.diagnostics or o.epsf_dir):
             from phot_figures import render
             render(out,o.ra,o.dec,o.radius,o.limit)
@@ -173,6 +190,7 @@ def main():
     if o.plot_only:
         from phot_report import redraw
         return redraw(out,o)
+    if o.interval and o.interval[0]>o.radius:raise ValueError('Minimum separation exceeds search radius')
     if not o.plan and (out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir())))):
         raise ValueError('Use a new or empty --out directory')
     products=sorted(select(o))

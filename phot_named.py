@@ -18,7 +18,7 @@ def selection(ids,path):
     result={}
     for row in rows:
         key=row[0].upper()
-        if len(row)>2 or not re.fullmatch('C[0-9]{6,}',key):raise ValueError('Expected C000001-style IDs and optional alias')
+        if len(row)>2 or not re.fullmatch('(?:C[0-9]{6,}|S[0-9]{4,})',key):raise ValueError('Expected S0001 or C000001 IDs and optional alias')
         if key in result:raise ValueError('Duplicate source: '+key)
         alias=row[1] if len(row)>1 else ''
         if alias and not re.fullmatch(r'[A-Za-z0-9][ A-Za-z0-9_.+()-]{0,19}',alias):
@@ -29,11 +29,15 @@ def selection(ids,path):
 
 
 def choose(cat,requested):
+    lookup=dict(zip(cat.rank_id,cat.source_id)) if 'rank_id' in cat else {}
+    resolved={lookup.get(k,k):v for k,v in requested.items()}
+    if len(resolved)!=len(requested):raise ValueError('Duplicate S and C identifiers for the same source')
+    requested=resolved
     missing=set(requested)-set(cat.source_id)
     if missing:raise ValueError('Not in this catalog.csv: '+', '.join(sorted(missing)))
     cat=cat.set_index('source_id',verify_integrity=True).loc[list(requested)].reset_index()
     cat['alias']=list(requested.values())
-    cat['display']=[f'{a} ({k})' if a else k for k,a in requested.items()]
+    cat['display']=[f'{a} ({k})' if a else k for k,a in zip(cat.get('display',cat.source_id),cat.alias)]
     return cat
 
 
@@ -129,9 +133,9 @@ class Details:
                     if len(g):
                         w=1/g.err_njy**2;val=np.average(g.flux_njy,weights=w);err=w.sum()**-.5
                         ax.errorbar(j,val,yerr=err,fmt='ko',capsize=2)
-                    records.append([r.source_id,r.alias,k,val,err,len(g),sum(d.band==k)])
-                pd.DataFrame(records,columns='source_id alias band flux_njy err_njy usable total'.split()).to_csv(folder/'SED.csv',index=False)
-                ax.set_xticks(range(len(bands)),[f'{k}\n{n}/{total}' for _,_,k,_,_,n,total in records]);ax.set(xlabel='Filter (usable / total)',ylabel='Flux density (nJy)');emit(fig,'SED')
+                    records.append([r.rank_id,r.source_id,r.alias,k,val,err,len(g),sum(d.band==k)])
+                pd.DataFrame(records,columns='rank_id source_id alias band flux_njy err_njy usable total'.split()).to_csv(folder/'SED.csv',index=False)
+                ax.set_xticks(range(len(bands)),[f'{k}\n{n}/{total}' for _,_,_,k,_,_,n,total in records]);ax.set(xlabel='Filter (usable / total)',ylabel='Flux density (nJy)');emit(fig,'SED')
                 fig=figure(r.display+'   /   CrowdScope   /   Individual exposures',7.1,1.42*len(bands)+.75)
                 from astropy.time import Time
                 timed=bool(d.time_start.str.len().min())

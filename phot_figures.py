@@ -125,7 +125,7 @@ def _exposure(folder, entry, archive, rows, sources, stamps, circle, radius):
         with np.load(reference) as z:
             reconstructed=np.where(valid,z['model'],np.nan)
         for src,xy in zip(sources,_project(wcs, sources, registration=registration)):
-            _five(folder,archive.stem,src['source_id'],xy-[x0,y0],obs,model,reconstructed)
+            _five(folder,archive.stem,src.get('rank_id','')+'_'+src['source_id'],xy-[x0,y0],obs,model,reconstructed)
     h, w = obs.shape
     extent = x0-.5, x0+w-.5, y0-.5, y0+h-.5
     fig = Figure(figsize=(12, 6), layout='constrained')
@@ -175,7 +175,7 @@ def _atlas(folder, rank, src, frames, best, by_file):
     for start in range(0, len(bands), 4):
         page = bands[start:start+4]
         fig = Figure(figsize=(14, 3.45*len(page)+1.2), layout='constrained')
-        fig.suptitle(f"Source {src['source_id']}  |  ICRS {src['ra']}, {src['dec']} deg  |  "
+        fig.suptitle(f"Source {src.get('rank_id','')} / {src['source_id']}  |  ICRS {src['ra']}, {src['dec']} deg  |  "
                      f"Distance {src['distance_arcsec']} arcsec\nNative L2 (+Y up, +X right); cyan ring = catalog position; "
                      'gray-blue = masked. Open flux symbols: no error available. CrowdScope: OK only.')
         for row, band in zip(np.atleast_1d(fig.subfigures(len(page), 1)), page):

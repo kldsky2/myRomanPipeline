@@ -242,6 +242,7 @@ def render(dest, catalog, ra, dec):
                 fig.clear()
             _bookmarks(pdf, names, per)
     index = catalog[['source_id', 'ra', 'dec', 'distance_arcsec', 'class_code']].copy()
+    if 'rank_id' in catalog:index['rank_id']=catalog.rank_id
     if 'alias' in catalog:index['alias']=catalog.alias
     index.insert(0, 'rank', np.arange(len(ids))+1)
     index['clean_page'] = 1 + (index['rank']-1)//8
@@ -250,4 +251,5 @@ def render(dest, catalog, ra, dec):
     table = pd.DataFrame(widths.reshape(-1, 2), columns=['fx', 'fy'])
     table.insert(0, 'band', np.tile(bands, len(ids)))
     table.insert(0, 'source_id', np.repeat(ids, len(bands)))
+    if 'rank_id' in catalog:table['rank_id']=np.repeat(catalog.rank_id.to_numpy(),len(bands))
     table.to_csv(dest / 'widths.csv', index=False, encoding='utf-8-sig')

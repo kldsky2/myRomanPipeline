@@ -66,6 +66,35 @@ class Offline(unittest.TestCase):
                 response.headers={'Content-Length':str(len(data))}
                 self.assertEqual(official.fetch(product,self.cwd).read_bytes(),data)
 
+    def test_archive_inventory(self):
+        import roman_archive as archive
+        import coord
+        files=[]
+        for level,kind in [('2','cal'),('4','cat'),('4','segm')]:
+            name='rtest_'+kind+'.asdf'
+            files.append(dict(name=name,uri=coord.PREFIX+name,size=17,kind=kind,
+                              level=level,parents=['p'],access='PUBLIC'))
+        path=self.cwd/'archive.json'
+        archive.save(archive.freeze(dict(schema=1,parents={'p':{'band':'F158'}},files=files)),path)
+        self.assertTrue(path.with_suffix('.csv').exists() and (self.cwd/'archive_summary.csv').exists())
+        args=('archive','--manifest',str(path))
+        log=self.cli(ROOT/'roman.py',0,*args,'--level','2','4','--kind','cal','cat','--filters','F158','--plan')
+        self.assertIn('Selected 2/3',log)
+        self.assertNotIn('rtest_segm',log)
+        self.assertIn('Selected 1/3',self.cli(ROOT/'roman.py',0,*args,'--ids','2'))
+        self.assertFalse((self.cwd/'data').exists())
+
+    def test_distance_rank(self):
+        import pandas as pd
+        from phot_rank import ranked,attach
+        from phot_named import choose
+        t=pd.DataFrame(dict(source_id=['C000010','C000002','C000003'],distance_arcsec=[1.,.2,.2]))
+        c=ranked(t)
+        self.assertEqual(c.source_id.tolist(),['C000002','C000003','C000010'])
+        self.assertEqual(choose(c,{'S0003':'A','S0001':'B'}).rank_id.tolist(),['S0003','S0001'])
+        with self.assertRaises(ValueError):choose(c,{'S0001':'','C000002':''})
+        self.assertEqual(attach(t.assign(band='F158',file='f'),c).rank_id.tolist(),c.rank_id.tolist())
+
     def test_named_selection(self):
         import pandas as pd
         from phot_named import selection, choose

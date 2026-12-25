@@ -110,10 +110,19 @@ def curves(root,dest,cat,phot,manifest):
             fig.clear()
 
 
-def report(root,dest,s,limit,selection=None):
+def report(root,dest,s,limit,selection=None,interval=None):
     method=s.get('method','dual');blind=method not in ('l4','official')
     cat=pd.read_csv(root/'catalog.csv',float_precision='round_trip');t=pd.read_csv(root/'photometry.csv')
     frames=pd.read_csv(root/'inputs.csv');bands=sorted(frames.band.unique())
+    if blind:
+        from phot_rank import ranked,attach
+        cat=ranked(cat);t=attach(t,cat)
+    if interval:
+        if not blind:raise ValueError('No CrowdScope ranks in this run')
+        lo,hi=interval
+        shown=cat[cat.distance_arcsec.between(lo,s['radius_arcsec'] if hi is None else hi)].iloc[:limit].copy()
+        if shown.empty:raise ValueError('No candidates in the requested interval or zero limit')
+        limit=len(shown)
     if selection:
         from phot_named import choose, Details
         if not blind:raise ValueError('This run has no CrowdScope source IDs')
@@ -123,6 +132,7 @@ def report(root,dest,s,limit,selection=None):
     dig=fingerprint(root)
     if s.get('science_hash',dig)!=dig:raise ValueError('Science input fingerprint changed')
     s['science_hash']=dig
+    if blind:cat.to_csv(dest/'rank_map.csv',index=False)
     with mpl.rc_context(STYLE):
         positions(dest,cat,s,blind)
         if 'strict' in t:
@@ -135,7 +145,8 @@ def report(root,dest,s,limit,selection=None):
                 ratios(dest,'PSF_l4_vs_rerun',r,bands,'L4','Rerun','l4_njy','rerun_njy')
         if blind and limit:
             import phot_stack,phot_atlas
-            if not selection:shown=cat.iloc[:limit].copy()
+            if not selection and not interval:shown=cat.iloc[:limit].copy()
+            shown.to_csv(dest/'selected_catalog.csv',index=False)
             stack=phot_stack.build(root,s['ra'],s['dec'],shown.source_id.tolist(),dest,details if selection else None)
             phot_atlas.render(dest,shown,s['ra'],s['dec'])
             curves(root,dest,shown,t,frames)
@@ -152,5 +163,5 @@ def redraw(out,o):
         raise ValueError('Require a completed run at the same coordinates')
     if o.method!='dual' and s.get('method','dual')!=o.method:raise ValueError('Method differs from original run')
     dest=Path(tempfile.mkdtemp(dir=out,prefix='plots_'))
-    report(out,dest,s,o.limit,o.selection)
+    report(out,dest,s,o.limit,o.selection,o.interval)
     print('Redrawn without fitting:',dest)

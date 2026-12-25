@@ -2,6 +2,32 @@
 
 Keep the Python files together. You can work in any directory. The examples use Bash or Zsh and assume an active Python environment with the Roman dependencies. Use `jwst_analysis` for local screening and previews on this workstation. For `core` or `mosaic`, switch to a compatible environment with `romancal` before running the command. All stages use the same interpreter as the launcher.
 
+## Public archive inventory and opt-in transfers
+
+```bash
+R=~/myRomanPipeline/roman.py
+python "$R" archive 267.278701 -27.542513 --save archive.json
+python "$R" archive --manifest archive.json --level 2 4 --kind cal cat --filters F158 F213 --out ./data --plan
+python "$R" archive --manifest archive.json --ids 1 3 --out ./data --plan
+# Only after inspecting the selection and disk budget:
+python "$R" archive --manifest archive.json --level 2 4 --kind cal cat --filters F158 F213 --out ./data --download
+```
+
+Coordinates query public metadata only. --save writes the full, unfiltered inventory, a CSV with stable file IDs, and a grouped _summary.csv. Use a fresh filename. --manifest reuses this JSON offline for plans. Filters are OR within a flag and AND across flags. Use numeric levels as listed, e.g. --level 3 --kind coadd. Check the actual archive categories: selecting a level alone can include auxiliary files. Gaps are not proof of no observations.
+
+Transfers require --manifest --download; also add --all only if deliberately transferring every entry. Repeat the identical command to resume verified partial files or skip verified completed files. Keep the associated checkpoint files; unverified existing files are protected. Use the same --out root (default ./data) for previews and transfers. Products are grouped under L<level>/<filter>/ or MULTI. Use --local ./data/L2 and --l4 ./data/L4 for photometry. No implicit transfer via archive plans; other stages can still fetch remote inputs.
+
+## Distance ranking
+
+S0001 is the nearest CrowdScope candidate to the original ICRS center. Equal separations use the C ID as tie-breaker. Both identifiers are local to this fit. Source ranks are assigned before selection; rank in index.csv is the page order, rank_id is the global S ID. Unpaired official rows have no CrowdScope rank. Redraw writes rank_map.csv without modifying the original tables.
+
+```bash
+python "$R" phot 267.278701 -27.542513 --out ./phot_all --plot-only --sources S0001 S0002
+python "$R" phot 267.278701 -27.542513 --out ./phot_all --plot-only --distance-min 0.2 --distance-max 1.0 --limit 100
+```
+
+Inclusive arcsec cuts apply to the source atlases before --limit (default 20); they do not change the search radius or field summaries. Do not combine cuts with explicit IDs. Use either S or C IDs in lists and alias files. Per-source directories retain C IDs.
+
 ## Plot named CrowdScope candidates
 
 Use source_id from catalog.csv in the same run (crowdscope, dual or all). IDs are not stable across fits. No archive access or fitting in plot-only mode. Older caches may require the original local files. Do not edit the science tables.

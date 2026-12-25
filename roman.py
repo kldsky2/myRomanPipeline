@@ -5,7 +5,7 @@ from pathlib import Path
 import coord
 
 ROOT = Path(__file__).resolve().parent
-TOOLS = dict(phot='roman_phot.py', l2='roman_l2.py', preview='wfi_mosaic.py', core='official_core.py',
+TOOLS = dict(archive='roman_archive.py', phot='roman_phot.py', l2='roman_l2.py', preview='wfi_mosaic.py', core='official_core.py',
              mosaic='wfi_stage1.py', review='review_mosaic.py', test='test_rwfi_offline.py')
 
 
@@ -20,6 +20,8 @@ def main():
 
 Usage:
   python roman.py [l2|preview|core|mosaic|phot|review] RA DEC [options]
+  python roman.py archive RA DEC --save archive.json
+  python roman.py archive --manifest archive.json --level 2 4 --plan
   python roman.py test
   python roman.py STAGE --help
 
@@ -27,6 +29,7 @@ RA and DEC are ICRS decimal degrees (0 <= RA < 360, -90 <= DEC <= 90).
 Choose one stage at a time. Omitting the stage runs l2, not the full pipeline.
 
 Stages:
+  archive  Inventory by level, kind, filter or file ID; download only on request.
   l2       Screen individual exposures. See frames.csv and run.json.
            HOLD means that photometry was withheld, not that the flux is zero.
   preview  Make a quick binned image, not a Drizzle science product.
@@ -94,7 +97,7 @@ Examples (run from any project directory; edit the paths for your system):
   # Run the offline tests.
   python "$R" test''')
             return 0
-    if name not in ('review','test','phot') and len(args)>=2 and not any(s in args for s in ('-h','--help')):
+    if name not in ('review','test','phot','archive') and len(args)>=2 and not any(s in args for s in ('-h','--help')):
         force='--archive' in args
         if force and '--plot-only' in args: raise ValueError('--plot-only cannot use --archive')
         if force: args.remove('--archive')
