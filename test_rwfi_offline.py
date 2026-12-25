@@ -43,6 +43,29 @@ class Offline(unittest.TestCase):
         for path in (PREVIEW, L2):
             self.assertIn('--local', self.cli(path, 0, '--help'))
 
+    def test_directory_entry(self):
+        self.assertIn('Roman WFI',self.cli(ROOT,0))
+        self.assertIn('--official',self.cli(ROOT,0,'phot','--help'))
+
+    def test_phot_stream(self):
+        from unittest.mock import patch, MagicMock
+        import phot_official as official
+        name='r0000000000000000000_0001_wfi01_f158_cal.asdf'
+        for ext,data in [('cal.asdf', b'#ASDF 1.0.0'), ('cat.parquet',b'PAR1fixturePAR1')]:
+            product=name.replace('cal.asdf',ext)
+            session=MagicMock()
+            response=session.__enter__.return_value.get.return_value.__enter__.return_value
+            response.status_code=200
+            response.json.return_value={'url':'https://test.s3.amazonaws.com/'+product+'?secret=private'}
+            response.iter_content.return_value=[data[:3],data[3:]]
+            with patch.object(official.coord,'public_session',return_value=session):
+                response.headers={'Content-Length':str(len(data)+1)}
+                with self.assertRaisesRegex(OSError,'length check'):
+                    official.fetch(product,self.cwd)
+                self.assertFalse((self.cwd/product).exists())
+                response.headers={'Content-Length':str(len(data))}
+                self.assertEqual(official.fetch(product,self.cwd).read_bytes(),data)
+
     def test_phot_entry(self):
         self.assertIn('--official', self.cli(ROOT/'roman.py',0,'phot','--help'))
         self.assertIn('radius',self.cli(ROOT/'roman.py',2,'phot','10','−20','--radius','0'))

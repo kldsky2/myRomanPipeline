@@ -92,11 +92,8 @@ def online(s, src, pos, stats):
 def reason(e):
     return str(e) if isinstance(e,Invalid) else type(e).__name__
 
-@lru_cache(maxsize=4)
-def search(pos):
+def public_session():
     import requests
-    m=dict(schema=1,utc=datetime.now(timezone.utc).isoformat(),position=pos,mode='live',sources={},parents={},gaps=[],files=[],endpoints=[CAOM,SEARCH,LIST_API])
-    gaps=m['gaps']; parents=m['parents']; counts=Counter()
     import urllib.request
     from urllib.parse import urlsplit
     class PublicSession(requests.Session):
@@ -106,7 +103,7 @@ def search(pos):
             self.trust_env = False
             self.verify = True
             self.headers['Accept-Encoding'] = 'identity'
-    
+
         def request(self, method, url, **kwargs):
             host = urlsplit(url).hostname
             check(url.startswith('https://') and host, 'HTTPS required')
@@ -120,7 +117,15 @@ def search(pos):
                         kwargs['proxies'] = {'https': proxy}
                         break
             return super().request(method, url, **kwargs)
-    with PublicSession() as s:
+    return PublicSession()
+
+
+@lru_cache(maxsize=4)
+def search(pos):
+    import requests
+    m=dict(schema=1,utc=datetime.now(timezone.utc).isoformat(),position=pos,mode='live',sources={},parents={},gaps=[],files=[],endpoints=[CAOM,SEARCH,LIST_API])
+    gaps=m['gaps']; parents=m['parents']; counts=Counter()
+    with public_session() as s:
         s.trust_env=False
         s.audit=m['requests']=[]
         for src in ['CAOM','WFI']:

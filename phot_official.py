@@ -1,8 +1,7 @@
 """Exposure-level Roman WFI reference photometry; never seeds the blind search."""
 from pathlib import Path
 import re
-import shutil
-from contextlib import closing
+import tempfile
 import numpy as np
 import pandas as pd
 from astropy.coordinates import SkyCoord
@@ -11,41 +10,67 @@ import coord
 COLUMNS = 'label ra dec psf_flux psf_flux_err psf_flags warning_flags image_flags image_flags2'.split()
 
 
+def product_url(session, name):
+    from urllib.parse import urlsplit, unquote
+    endpoint=coord.LIST_API.rsplit('/',1)[0]+'/get_product_dl_info'
+    with session.get(endpoint,params={'product_name':coord.PREFIX+name},
+                     timeout=(10,30),allow_redirects=False) as req:
+        if req.status_code!=200:
+            raise OSError('MAST metadata HTTP '+str(req.status_code))
+        url=req.json()['url']
+    u=urlsplit(url)
+    if (u.scheme!='https' or not re.fullmatch(r'[a-z0-9.-]+[.]amazonaws[.]com(?::443)?',u.netloc)
+            or unquote(u.path.split('/')[-1])!=name):
+        raise ValueError('Unexpected product URL')
+    return url
+
+
+def public_url(session,name):
+    # Only use the exact public object; never follow redirects or log signed URLs.
+    level=2 if name.endswith('.asdf') else 4
+    return f'https://stpubdata.s3.amazonaws.com/roman/public/{int(name[1:6])}/L{level}/{name}'
+
+
 def fetch(name, directory):
-    """Stream the exact public product to an isolated staging area for random access."""
-    from astroquery.mast import MastMissions
-    if not re.fullmatch(r'r[0-9A-Za-z_]+(?:_cal[.]asdf|_cat[.]parquet)', name):
+    """Stage original bytes, never an already parsed AsdfFile from get_product."""
+    if not re.fullmatch(r'r[0-9]{19}_[0-9]{4}_wfi[0-9]{2}_f[0-9]{3}(?:_cal[.]asdf|_cat[.]parquet)',name):
         raise ValueError('Unexpected archive product name')
-    dest = directory / name
+    dest=directory/name
+    if dest.exists() or dest.is_symlink():raise FileExistsError(name)
+    failures=[]
+    for resolver in (product_url,public_url):
+        try:
+            return _stage(name,directory,dest,resolver)
+        except OSError as exc:
+            failures.append(str(exc))
+    raise OSError('; '.join(failures)+'; use mounted --local/--l4 data') from None
+
+
+def _stage(name,directory,dest,resolver):
+    stage='metadata'
     try:
-        client=MastMissions(mission='roman')
-        if hasattr(client,'get_product'):
-            with closing(client.get_product(name)) as src, dest.open('xb') as out:
-                shutil.copyfileobj(src,out,1024*1024)
-        else:
-            # Older astroquery: use the Roman MAST product service directly.
-            from urllib.parse import urlsplit,unquote
-            import requests
-            endpoint=coord.LIST_API.rsplit('/',1)[0]+'/get_product_dl_info'
-            with requests.get(endpoint,params={'product_name':coord.PREFIX+name},
-                              timeout=(10,30),allow_redirects=False) as req:
-                if req.status_code!=200:raise OSError('Missing MAST product')
-                url=req.json()['url']
-            u=urlsplit(url)
-            if (u.scheme!='https' or not re.fullmatch(r'[a-z0-9.-]+[.]amazonaws[.]com(?::443)?',u.netloc)
-                    or unquote(u.path.split('/')[-1])!=name):
-                raise ValueError('Unexpected product URL')
-            with requests.get(url,stream=True,timeout=(10,90),allow_redirects=False) as req:
-                if req.status_code!=200:raise OSError('Product read failed')
+        with coord.public_session() as session, tempfile.TemporaryDirectory(dir=directory) as tmp:
+            url=resolver(session,name)
+            stage='product'
+            part=Path(tmp)/name
+            with session.get(url,stream=True,timeout=(10,90),allow_redirects=False) as req:
+                if req.status_code!=200:raise OSError('HTTP '+str(req.status_code))
                 size=int(req.headers['Content-Length'])
-                with dest.open('xb') as out:
+                with part.open('xb') as out:
                     for chunk in req.iter_content(1024*1024):out.write(chunk)
-                if dest.stat().st_size!=size:raise OSError('Truncated product')
-        with dest.open('rb') as stream:
-            if not stream.read(10).startswith(b'#ASDF' if name.endswith('.asdf') else b'PAR1'):
-                raise ValueError('Invalid file signature')
+            stage='length check'
+            if size<10 or part.stat().st_size!=size:raise ValueError('Truncated product')
+            stage='format check'
+            with part.open('rb') as stream:
+                if not stream.read(10).startswith(b'#ASDF' if name.endswith('.asdf') else b'PAR1'):
+                    raise ValueError('Invalid signature')
+                if name.endswith('.parquet'):
+                    stream.seek(-4,2)
+                    if stream.read()!=b'PAR1':raise ValueError('Invalid footer')
+            part.rename(dest)
     except Exception as exc:
-        raise OSError(f'MAST read failed for {name} ({type(exc).__name__}); use mounted --local/--l4 data') from None
+        reason=str(exc) if re.fullmatch(r'(MAST metadata )?HTTP [0-9]{3}',str(exc)) else type(exc).__name__
+        raise OSError(f'{resolver.__name__} {stage} failed for {name} ({reason})') from None
     return dest
 
 
