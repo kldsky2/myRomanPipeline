@@ -102,7 +102,7 @@ def curves(root,dest,cat,phot,manifest):
                         series(group,'psf_flux','psf_flux_err',BLUE if origin=='archive' else '#bc462c',
                                's' if origin=='archive' else '^',.02+.14*j,'L4' if origin=='archive' else 'Rerun')
                 step=max(1,int(np.ceil(len(files)/8)));ax.set_xticks(x[::step],[labels[k] for k in files[::step]],fontsize=7)
-                ax.set(xlim=(-.55,len(files)-.45),ylabel='Flux density (µJy)',title=f'{row.source_id}    {row.distance_arcsec:.3f} arcsec')
+                ax.set(xlim=(-.55,len(files)-.45),ylabel='Flux density (µJy)',title=f"{getattr(row,'display',row.source_id)}    {row.distance_arcsec:.3f} arcsec")
                 if ax.get_legend_handles_labels()[0]:ax.legend(fontsize=7,frameon=False)
             fig.supxlabel('Exposure index (frames.csv); signed fluxes and formal errors',fontsize=9)
             pdf.savefig(fig)
@@ -110,10 +110,16 @@ def curves(root,dest,cat,phot,manifest):
             fig.clear()
 
 
-def report(root,dest,s,limit):
+def report(root,dest,s,limit,selection=None):
     method=s.get('method','dual');blind=method not in ('l4','official')
     cat=pd.read_csv(root/'catalog.csv',float_precision='round_trip');t=pd.read_csv(root/'photometry.csv')
     frames=pd.read_csv(root/'inputs.csv');bands=sorted(frames.band.unique())
+    if selection:
+        from phot_named import choose, Details
+        if not blind:raise ValueError('This run has no CrowdScope source IDs')
+        shown=choose(cat,selection)
+        limit=len(shown)
+        details=Details(shown)
     dig=fingerprint(root)
     if s.get('science_hash',dig)!=dig:raise ValueError('Science input fingerprint changed')
     s['science_hash']=dig
@@ -129,10 +135,11 @@ def report(root,dest,s,limit):
                 ratios(dest,'PSF_l4_vs_rerun',r,bands,'L4','Rerun','l4_njy','rerun_njy')
         if blind and limit:
             import phot_stack,phot_atlas
-            shown=cat.iloc[:limit].copy()
-            phot_stack.build(root,s['ra'],s['dec'],shown.source_id.tolist(),dest)
+            if not selection:shown=cat.iloc[:limit].copy()
+            stack=phot_stack.build(root,s['ra'],s['dec'],shown.source_id.tolist(),dest,details if selection else None)
             phot_atlas.render(dest,shown,s['ra'],s['dec'])
             curves(root,dest,shown,t,frames)
+            if selection:details.export(root,dest,stack,t)
     outputs={p.name:p.stat().st_size for p in dest.iterdir() if p.is_file()}
     if not all(outputs.values()):raise ValueError('Empty report file')
     (dest/'atlas.json').write_text(json.dumps(dict(status='PASS',method=method,science_hash=dig,
@@ -145,5 +152,5 @@ def redraw(out,o):
         raise ValueError('Require a completed run at the same coordinates')
     if o.method!='dual' and s.get('method','dual')!=o.method:raise ValueError('Method differs from original run')
     dest=Path(tempfile.mkdtemp(dir=out,prefix='plots_'))
-    report(out,dest,s,o.limit)
+    report(out,dest,s,o.limit,o.selection)
     print('Redrawn without fitting:',dest)

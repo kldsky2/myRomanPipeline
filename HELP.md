@@ -2,6 +2,26 @@
 
 Keep the Python files together. You can work in any directory. The examples use Bash or Zsh and assume an active Python environment with the Roman dependencies. Use `jwst_analysis` for local screening and previews on this workstation. For `core` or `mosaic`, switch to a compatible environment with `romancal` before running the command. All stages use the same interpreter as the launcher.
 
+## Plot named CrowdScope candidates
+
+Use source_id from catalog.csv in the same run (crowdscope, dual or all). IDs are not stable across fits. No archive access or fitting in plot-only mode. Older caches may require the original local files. Do not edit the science tables.
+
+```bash
+R=~/myRomanPipeline/roman.py
+python "$R" phot 267.278701 -27.542513 --out ./phot_all --plot-only --sources C000023 C000056
+python "$R" phot 267.278701 -27.542513 --out ./phot_all --plot-only --source-file sources.csv
+```
+
+Use one ID per line in TXT, or CSV:
+
+```csv
+source_id,alias
+C000023,A
+C000056,B
+```
+
+Names are display labels (short ASCII, up to 20 characters), never paths. Explicit IDs override --limit in input order. Missing or duplicate IDs fail. New plots_* directories contain Selected.pdf, the ordered atlases and sources/ID/{Field,MultiBand,Exposure,SED,Lightcurve,PSF}.pdf plus Photometry.csv and SED.csv. Positions and ratio summaries retain full-field context. Native field cutout vs registered zoom; purple indicates invalid pixels. Exposure images include flagged frames; only OK CrowdScope rows contribute to means, one per exposure. SED uses inverse variance, finite-template fluxes, formal errors only; light curves use exposure start or explicitly labeled index for legacy caches. PSF displays strict reference pairs when available. In all mode the long CSV repeats each CrowdScope measurement across reference blocks; do not average duplicate rows.
+
 ## Select a photometry method
 
 Run `python ~/myRomanPipeline/roman.py phot RA DEC --method METHOD --radius 3 --out NEW_DIR`.

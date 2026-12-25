@@ -66,6 +66,19 @@ class Offline(unittest.TestCase):
                 response.headers={'Content-Length':str(len(data))}
                 self.assertEqual(official.fetch(product,self.cwd).read_bytes(),data)
 
+    def test_named_selection(self):
+        import pandas as pd
+        from phot_named import selection, choose
+        cat=pd.DataFrame({'source_id':['C000001','C000002']})
+        path=self.cwd/'ids.csv'
+        path.write_text('source_id,alias\nC000002,A\nC000001,B\n')
+        shown=choose(cat,selection(None,path))
+        self.assertEqual(shown.display.tolist(),['A (C000002)','B (C000001)'])
+        path.write_text('C000002\n# comment\nC000001\n')
+        self.assertEqual(list(selection(None,path)),shown.source_id.tolist())
+        for ids in [['C000001','C000001'],['C000003'],['../x']]:
+            with self.assertRaises(ValueError):choose(cat,selection(ids,None))
+
     def test_phot_entry(self):
         self.assertIn('--official', self.cli(ROOT/'roman.py',0,'phot','--help'))
         self.assertIn('radius',self.cli(ROOT/'roman.py',2,'phot','10','−20','--radius','0'))

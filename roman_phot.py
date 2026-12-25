@@ -14,6 +14,8 @@ Examples:
   python roman.py phot 267.278701 -27.542513 --radius 30 --out ./photometry
   python roman.py phot 267.278701 -27.542513 --local ./L2 --l4 ./L4 --filters F158 --radius 3 --official archive --out ./small
   python roman.py phot 267.278701 -27.542513 --archive --plan
+  python roman.py phot 267.278701 -27.542513 --plot-only --out ./photometry --sources C000023 C000056
+  python roman.py phot 267.278701 -27.542513 --plot-only --out ./photometry --source-file sources.csv
 
 A/B = matched (within/outside ratio tolerance); C/D = unmatched on one side;
 E = review. These are screening flags, not classifications of real stars.
@@ -38,7 +40,16 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
                    help='l4: Parquet only; official: rerun RomanCal only; crowdscope: blind fit only; all: three separate branches; dual: legacy auto reference')
     p.add_argument('--plot-only',action='store_true',help='Rebuild reports under an existing --out, using its method and radius')
     p.add_argument('--diagnostics',action='store_true',help='Also create native exposure and individual fit diagnostics (requires L2)')
+    select_ids=p.add_mutually_exclusive_group()
+    select_ids.add_argument('--sources',nargs='+',metavar='ID',help='CrowdScope IDs in display order, e.g. C000023 C000056')
+    select_ids.add_argument('--source-file',type=Path,help='One ID per line or CSV with source_id,alias')
     o=p.parse_args()
+    o.selection=None
+    if o.sources or o.source_file:
+        if o.method in ('l4','official') or o.no_figures or o.plan or o.diagnostics or o.epsf_dir:
+            p.error('Named plots require CrowdScope and standard figure mode')
+        from phot_named import selection
+        o.selection=selection(o.sources,o.source_file)
     o.ra,o.dec=coord.validate(o.ra,o.dec)
     if not (0<o.radius<=30 and 0<o.match<=o.radius and 0<=o.tolerance<1 and o.limit>=0):
         p.error('Require 0 < match <= radius <= 30, 0 <= tolerance < 1 and nonnegative limit')
@@ -148,7 +159,7 @@ def execute(o,out,products,cache,summary):
     if not o.no_figures:
         from phot_report import report
         summary['figures']='failed'
-        report(out,out/'figures',summary,o.limit)
+        report(out,out/'figures',summary,o.limit,o.selection)
         if do_crowd and (o.diagnostics or o.epsf_dir):
             from phot_figures import render
             render(out,o.ra,o.dec,o.radius,o.limit)

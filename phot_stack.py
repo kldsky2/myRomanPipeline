@@ -127,7 +127,7 @@ def _sample(f, p, flux):
     return np.stack((field, residual+amp*psf, residual, psf)), weight
 
 
-def build(out, ra, dec, ids, dest):
+def build(out, ra, dec, ids, dest, capture=None):
     """Return and save stamps ordered by selected ID and sorted filter name."""
     out, dest = Path(out), Path(dest)
     if not dest.is_dir() or (dest/'stack.npz').exists():
@@ -165,6 +165,8 @@ def build(out, ra, dec, ids, dest):
                 t[['ra', 'dec']], cat[['ra', 'dec']], rtol=0, atol=1e-10):
             raise ValueError(f'{row.file}: photometry key or coordinate mismatch')
         f = _frame(root, row, center, None if audit is None else audit.loc[row.file])
+        if capture is not None:
+            capture(row, f, p, root)
         ok = (t.flag == 'OK').to_numpy()
         if not np.isfinite(t.loc[ok, ['flux_njy', 'err_njy']]).all().all() or not (t.err_njy[ok] > 0).all():
             raise ValueError(f'{row.file}: invalid unflagged flux or uncertainty')

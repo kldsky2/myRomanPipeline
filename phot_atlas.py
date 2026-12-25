@@ -147,7 +147,7 @@ def _marks(ax, x, y, widths, offset):
                     color=c, lw=w, solid_capstyle='butt')
 
 
-def _bookmarks(pdf, ids, per_page):
+def _bookmarks(pdf, ids, per_page, stride=1):
     # PdfPages has no public outline API. Add a linked outline and a new
     # catalog before the backend writes its cross-reference table and trailer.
     file = pdf._file
@@ -156,7 +156,7 @@ def _bookmarks(pdf, ids, per_page):
     items = [file.reserveObject('source') for _ in ids]
     for i, item in enumerate(items):
         entry = dict(Title=f'{i+1:03d}  {ids[i]}', Parent=parent,
-                     Dest=[file.pageList[i//per_page], Name('Fit')])
+                     Dest=[file.pageList[(i//per_page)*stride], Name('Fit')])
         if i:
             entry['Prev'] = items[i-1]
         if i+1 < len(items):
@@ -207,7 +207,8 @@ def render(dest, catalog, ra, dec):
     foot = ('RGB and Detection' if rgb else 'Detection') + f' ticks: {bands[ref]}.   Detection: positive-part joint norm, not significance.'
     stretch = _stretch(data['field'], data['residual'])
     widths = np.array([[_fwhm(p) for p in group] for group in data['psf']])
-    gutter = max(136, 55+7*max(map(len, ids)))
+    names = catalog['display'].tolist() if 'display' in catalog else ids
+    gutter = max(136, 55+7*max(map(len, names)))
     books = [('Ranked_8', ['clean'], 'Neighbors removed'),
              ('Compare_8', ['field', 'clean'], 'Field above, neighbors removed below')]
     for name, modes, title in books:
@@ -224,7 +225,7 @@ def render(dest, catalog, ra, dec):
                     nc = data['coverage'][i]
                     for m, mode in enumerate(modes):
                         y = 711-89*((i-start)*len(modes)+m)
-                        label(19, y+27, f'{i+1:03d}   {ids[i]}', 12, True, limit=gutter-26)
+                        label(19, y+27, f'{i+1:03d}   {names[i]}', 12, True, limit=gutter-26)
                         label(19, y+12, f'{r.distance_arcsec:.4f} arcsec')
                         label(19, y-2, f'Class {r.class_code}', 9)
                         label(19, y-16, 'Field' if mode == 'field' else 'Deblended', 9, True, TEAL)
@@ -239,8 +240,9 @@ def render(dest, catalog, ra, dec):
                 if not start:
                     fig.savefig(dest / (name+'.png'), dpi=300)
                 fig.clear()
-            _bookmarks(pdf, ids, per)
+            _bookmarks(pdf, names, per)
     index = catalog[['source_id', 'ra', 'dec', 'distance_arcsec', 'class_code']].copy()
+    if 'alias' in catalog:index['alias']=catalog.alias
     index.insert(0, 'rank', np.arange(len(ids))+1)
     index['clean_page'] = 1 + (index['rank']-1)//8
     index['compare_page'] = 1 + (index['rank']-1)//4
