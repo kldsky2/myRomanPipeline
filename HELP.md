@@ -2,6 +2,24 @@
 
 Keep the Python files together. You can work in any directory. The examples use Bash or Zsh and assume an active Python environment with the Roman dependencies. Use `jwst_analysis` for local screening and previews on this workstation. For `core` or `mosaic`, switch to a compatible environment with `romancal` before running the command. All stages use the same interpreter as the launcher.
 
+## Offline photometry QA (optional)
+
+```bash
+python roman.py qa --run RUN --out NEW --sources S0001 S0002
+python roman.py qa --run RUN --out OTHER --sources C000001 --mosaic local.fits --size 51 --stpsf local_psf.fits --stpsf-ext DET_SAMP
+```
+
+Use a COMPLETE or PARTIAL dual, all or crowdscope run, a new destination outside RUN and local files only. No discovery, downloads, L2 fallback, PSF generation, new matching or fitting. Requires NumPy, pandas, Matplotlib, Astropy and Photutils with `profiles.RadialProfile` and `CurveOfGrowth`. The run must contain native obs/model/err/valid/core and the 4x empirical PSF. Missing dependencies or arrays are errors, not invitations to synthesize data. Treat a directory without the final `qa.json` as incomplete; retry in another new directory. The existing science fingerprint covers the standard science files, not summary, availability or optional FITS. Without a stored hash the check only detects changes during QA.
+
+- Each QA plot is exported as a vector PDF and a 300 dpi PNG. Image limits are per exposure, not shared across frames. The valid core is the field selection, not an individual stellar core.
+- `selected.csv`: full-catalog ranks resolved before selection. Default all. Selection limits strict comparisons and sky cutouts, not exposure diagnostics or full quality counts.
+- `frame*_native.png`: zero-based cache pixels, background removed, shared data/model stretch, symmetric residual and residual/native ERR. Blank outside valid AND core or for nonfinite values or nonpositive ERR. ERR is not a fitted residual uncertainty. Saturation cannot be inferred. See `qa.json` for exposure keys and usable counts.
+- `frame*_psf.csv/.png`: geometric center, annular means on the input scale and circular sums at the outer edges. EE divides by the last finite aperture sum (5 detector pixels for the empirical stamp). Never an infinite-aperture correction. Optional `stpsf.csv/.png` uses a user-supplied STPSF DET_SAMP or DET_DIST plane independently, in its own detector pixels and finite radius. Verify provenance, sampling, filter, field and normalization before comparison. No matching, rescaling or substitute PSF.
+- `quality_full.csv` counts all cached comparison rows by branch, band, status, class and strict flag, including unmatched and unavailable rows. Dual uses per-exposure availability and origin, not a pooled reference. `strict.csv` and branch-specific ratio plots use cached strict mutual pairs only, CrowdScope/reference versus reference flux and reference S/N with bands distinguished. No graph for an empty branch. CrowdScope alone has no reference comparison.
+- `S*_sky.png`: native celestial WCSAxes on the mosaic SCI or primary plane, BUNIT or explicit unknown, cyan catalog position, NaN edge padding. Size is in native pixels. No reprojection; unsupported lookup distortions, no overlap or no finite pixels fail the request.
+
+Run `python test_phot_qa.py` separately from the legacy test suite. Test fixtures are engineering checks only.
+
 ## Public archive inventory and opt-in transfers
 
 ```bash

@@ -5,7 +5,7 @@ from pathlib import Path
 import coord
 
 ROOT = Path(__file__).resolve().parent
-TOOLS = dict(archive='roman_archive.py', phot='roman_phot.py', l2='roman_l2.py', preview='wfi_mosaic.py', core='official_core.py',
+TOOLS = dict(qa='phot_qa.py', archive='roman_archive.py', phot='roman_phot.py', l2='roman_l2.py', preview='wfi_mosaic.py', core='official_core.py',
              mosaic='wfi_stage1.py', review='review_mosaic.py', test='test_rwfi_offline.py')
 
 
@@ -22,6 +22,7 @@ Usage:
   python roman.py [l2|preview|core|mosaic|phot|review] RA DEC [options]
   python roman.py archive RA DEC --save archive.json
   python roman.py archive --manifest archive.json --level 2 4 --plan
+  python roman.py qa --run RUN --out NEW [--sources S0001 S0002]
   python roman.py test
   python roman.py STAGE --help
 
@@ -97,7 +98,7 @@ Examples (run from any project directory; edit the paths for your system):
   # Run the offline tests.
   python "$R" test''')
             return 0
-    if name not in ('review','test','phot','archive') and len(args)>=2 and not any(s in args for s in ('-h','--help')):
+    if name not in ('review','test','phot','archive','qa') and len(args)>=2 and not any(s in args for s in ('-h','--help')):
         force='--archive' in args
         if force and '--plot-only' in args: raise ValueError('--plot-only cannot use --archive')
         if force: args.remove('--archive')
