@@ -84,3 +84,22 @@ def compare(crowd,official,log,opt):
     cat['n_match']=cat.source_id.map(groups.sep_arcsec.count())
     cat['class_code']=np.select([cat.n_B>0,cat.n_A>0,(cat.n_C>0)&(cat.n_match==0)],['B','A','C'],default='E')
     return cat.sort_values('distance_arcsec'),phot
+
+def compare_references(refs,logs,opt,out):
+    """Direct L4 vs rerun matches, not inferred via CrowdScope identities."""
+    left,right=refs['l4'],refs['official']
+    usable=[{r['file'] for r in logs[k] if r['status']!='unavailable'} for k in ('l4','official')]
+    rows=[]
+    for name in sorted(usable[0]&usable[1]):
+        l=left[left.file==name].reset_index(drop=True)
+        r=right[right.file==name].reset_index(drop=True)
+        sky=lambda t:SkyCoord(t.official_ra,t.official_dec,unit='deg')
+        pairs,a,b=pair_indices(sky(l),sky(r),opt.match)
+        for i,(j,d) in pairs.items():
+            x,y=l.iloc[i],r.iloc[j]
+            clean=len(a[i])==len(b[j])==1 and all(
+                v.psf_flux_err>0 and v.psf_flux>=5*v.psf_flux_err and np.isfinite(v.psf_flux) and
+                all(v[k]==0 for k in ['psf_flags','warning_flags','image_flags','image_flags2']) for v in (x,y))
+            rows.append([name,x.band,x.label,y.label,d,x.psf_flux,y.psf_flux,clean,y.psf_flux/x.psf_flux if clean else np.nan])
+    pd.DataFrame(rows,columns='file band l4_label rerun_label sep_arcsec l4_njy rerun_njy strict ratio'.split()).to_csv(
+        out/'comparison'/'l4_vs_rerun.csv',index=False)

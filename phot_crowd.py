@@ -159,7 +159,8 @@ def _prepare(a, path, center, radius, ref):
     data = np.where(valid, im[cut], 0.)
     weight = np.where(valid, np.where(valid, err[cut], 1.)**-2, 0.)
     f = SimpleNamespace(name=path.name, band=band, conv=conv, shift=shift, start=start,
-                        ps=ps, data=data, w=weight, valid=valid, sky=sky+shift)
+                        ps=ps, data=data, w=weight, valid=valid, sky=sky+shift,
+                        e=err[cut].copy(), time=str(t.exposure.start_time))
     # Fit the inverse WCS locally and test it on independent interleaved nodes.
     for n in (13, 12):
         nodes = np.linspace(-half, half, n)
@@ -393,7 +394,8 @@ def run(paths, ra, dec, radius, out):
         if not np.isfinite(f.model).all() or not np.isfinite(f.sigma) or f.sigma > 5:
             raise ValueError(f'{f.name}: unacceptable residual noise scale {f.sigma}')
         np.savez(out/(Path(f.name).stem+'.npz'), obs=obs, model=f.model, valid=f.valid,
-                 x0=f.start[0], y0=f.start[1], background=f.bg, psf=f.ps, core=f.core)
+                 x0=f.start[0], y0=f.start[1], background=f.bg, psf=f.ps, core=f.core,
+                 coef=f.coef, shift=f.shift, err=f.e, conv=f.conv, start_time=f.time)
         tables.append(pd.DataFrame(dict(source_id=ids, ra=sky.ra.deg[use], dec=sky.dec.deg[use],
                                         file=f.name, band=f.band, flux_njy=f.flux[use], err_njy=f.err[use],
                                         flag=np.where(f.coverage[use] >= .6, 'OK', 'LOW_COVERAGE'))))

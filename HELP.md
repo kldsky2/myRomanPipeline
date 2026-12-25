@@ -2,6 +2,18 @@
 
 Keep the Python files together. You can work in any directory. The examples use Bash or Zsh and assume an active Python environment with the Roman dependencies. Use `jwst_analysis` for local screening and previews on this workstation. For `core` or `mosaic`, switch to a compatible environment with `romancal` before running the command. All stages use the same interpreter as the launcher.
 
+## Select a photometry method
+
+Run `python ~/myRomanPipeline/roman.py phot RA DEC --method METHOD --radius 3 --out NEW_DIR`.
+
+- `l4`: exposure Parquet catalogs only. Use `--l4 DIR` for local catalogs. No L2 images, fits or image stamps.
+- `official`: run RomanCal SourceCatalogStep on L2, without CrowdScope. Requires RomanCal and CRDS.
+- `crowdscope`: independent native-frame fit only. No L4 or official rerun.
+- `all`: separate L4, RomanCal rerun and CrowdScope branches. Inspect summary.json and branch availability before interpreting comparisons. photometry.csv has separate reference blocks; do not count repeated CrowdScope rows twice. catalog.csv classes refer to L4; rerun_class refers to reruns. Direct L4 vs rerun matches are in comparison/l4_vs_rerun.csv.
+- `dual` (legacy default): CrowdScope vs one reference per exposure, controlled by --official as below.
+
+For L2 methods use --local DIR to avoid remote staging. The new figures/ reports include Positions, and where CrowdScope is available Ranked_8, Compare_8, Fluxes and index.csv. White markers indicate the candidate, yellow marks the target. Neighbor subtraction is not independent detection. Detection is a display statistic, not sigma. --limit controls plotted sources. --diagnostics enables native-frame plots. To redraw an existing run without refitting: `python ~/myRomanPipeline/roman.py phot RA DEC --plot-only --out EXISTING_DIR`. Older caches may require the original local L2 paths. New reports go into plots_*.
+
 ## Dual PSF photometry: `phot`
 
 ```bash

@@ -101,20 +101,29 @@ def lookup(paths, root):
 
 
 def read_l4(cat, path, info):
-    import asdf
     import pyarrow.parquet as pq
     pf = pq.ParquetFile(cat)
     meta = pf.metadata.metadata or {}
     get = lambda k: meta.get(k.encode(), b'').decode()
-    with asdf.open(path, lazy_load=True) as af:
-        m = af['roman']['meta']
-        tests = {'image.filename': path.name.replace('_cal.', '_uncal.'),
-                 'instrument.detector': m['instrument']['detector'],
-                 'instrument.optical_element': m['instrument']['optical_element'],
-                 'exposure.start_time': str(m['exposure']['start_time'])}
-        for k, expected in tests.items():
-            if get('roman.meta.'+k) != expected:
-                raise ValueError('L4 parent mismatch: '+k)
+    if path.is_absolute():
+        import asdf
+        with asdf.open(path, lazy_load=True) as af:
+            m = af['roman']['meta']
+            tests = {'image.filename': path.name.replace('_cal.', '_uncal.'),
+                     'instrument.detector': m['instrument']['detector'],
+                     'instrument.optical_element': m['instrument']['optical_element'],
+                     'exposure.start_time': str(m['exposure']['start_time'])}
+            for k, expected in tests.items():
+                if get('roman.meta.'+k) != expected:
+                    raise ValueError('L4 parent mismatch: '+k)
+    else:
+        # L4-only: never open an image to validate the exposure identity.
+        if (get('roman.meta.image.filename')!=path.name.replace('_cal.', '_uncal.') or
+                get('roman.meta.instrument.optical_element')!=coord.band(path,2) or
+                get('roman.meta.instrument.detector').lower()!=path.name.split('_')[-3].lower()):
+            raise ValueError('L4 product name / metadata mismatch')
+    info['start_time']=get('roman.meta.exposure.start_time')
+    info['region']=get('roman.meta.wcsinfo.s_region')
     info.update(epsf=get('roman.meta.ref_file.epsf'), context=get('roman.meta.ref_file.crds.context'),
                 version=get('source_catalog.versions.romancal'))
     for col in ['psf_flux','psf_flux_err']:
@@ -130,6 +139,7 @@ def rerun(path, info):
     info.update(version=romancal.__version__)
     try:
         tab = cat.source_catalog
+        info['start_time']=str(cat.meta.get('exposure',{}).get('start_time',''))
         for k in ('psf_flux','psf_flux_err'):
             if str(tab[k].unit) != 'nJy':
                 raise ValueError('Unknown RomanCal PSF units')
@@ -162,6 +172,9 @@ def collect(paths, local, remote, opt, folder, cache):
                     for k in ('version','context','epsf'):
                         info.pop(k,None)
                     df=rerun(path,info)
+                if opt.method=='l4' and info.get('region') and not coord.inside((opt.ra,opt.dec),info['region']):
+                    info['status']='outside'
+                    break
                 if not df.label.is_unique or df.label.isna().any():
                     raise ValueError('Invalid labels')
                 finite = np.isfinite(df.ra) & np.isfinite(df.dec)
@@ -174,6 +187,7 @@ def collect(paths, local, remote, opt, folder, cache):
                 df['file']=path.name
                 df['band']=info['band']
                 df['origin']=method
+                df['start_time']=info.get('start_time','')
                 info.update(status=method, rows=len(df))
                 if method=='archive' and opt.epsf_dir:
                     try:

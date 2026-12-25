@@ -32,7 +32,8 @@ Stages:
   preview  Make a quick binned image, not a Drizzle science product.
   core     Run ResampleStep by filter. Requires romancal.
   mosaic   Run MosaicPipeline on a common grid. Requires romancal.
-  phot     Independent CrowdScope search and official per-exposure PSF comparison.
+  phot     --method l4|official|crowdscope|all|dual (default dual).
+           --plot-only redraws a saved run without archive access or fitting.
            --radius ARCSEC, --l4 DIR, --official auto|archive|rerun, --plan.
   review   Check an existing mosaic's metadata, not the pixel values.
   test     Run offline software tests without sky coordinates.
@@ -93,7 +94,7 @@ Examples (run from any project directory; edit the paths for your system):
   # Run the offline tests.
   python "$R" test''')
             return 0
-    if name not in ('review','test') and len(args)>=2 and not any(s in args for s in ('-h','--help')):
+    if name not in ('review','test','phot') and len(args)>=2 and not any(s in args for s in ('-h','--help')):
         force='--archive' in args
         if force and '--plot-only' in args: raise ValueError('--plot-only cannot use --archive')
         if force: args.remove('--archive')

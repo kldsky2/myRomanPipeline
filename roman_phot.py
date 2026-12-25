@@ -28,78 +28,152 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     p.add_argument('--archive',action='store_true',help='Force online product discovery')
     p.add_argument('--l4',type=Path,help='Local tree of exposure *_cat.parquet files')
     p.add_argument('--filters',nargs='+',help='Select WFI bands')
-    p.add_argument('--official',choices=['auto','archive','rerun'],default='auto',help='Read existing L4, rerun SourceCatalogStep on missing inputs (auto), or force one method')
+    p.add_argument('--official',choices=['auto','archive','rerun'],help='Read existing L4, rerun SourceCatalogStep on missing inputs (auto), or force one method')
     p.add_argument('--epsf-dir',type=Path,help='Optional local CRDS tree for five-panel L4 scene reconstructions')
     p.add_argument('--out',type=Path,help='New or empty output directory')
-    p.add_argument('--plan',action='store_true',help='List L2 candidates only; do not fit or stage files')
-    p.add_argument('--limit',type=int,default=20,help='Nearest CrowdScope sources to plot; zero disables source pages only')
+    p.add_argument('--plan',action='store_true',help='List input candidates only; do not fit or stage files')
+    p.add_argument('--limit',type=int,default=20,help='Nearest CrowdScope sources in atlases; zero disables source pages only')
     p.add_argument('--no-figures',action='store_true',help='Write tables without rendering figures')
+    p.add_argument('--method','--mode',choices=['l4','official','crowdscope','all','dual'],default='dual',
+                   help='l4: Parquet only; official: rerun RomanCal only; crowdscope: blind fit only; all: three separate branches; dual: legacy auto reference')
+    p.add_argument('--plot-only',action='store_true',help='Rebuild reports under an existing --out, using its method and radius')
+    p.add_argument('--diagnostics',action='store_true',help='Also create native exposure and individual fit diagnostics (requires L2)')
     o=p.parse_args()
     o.ra,o.dec=coord.validate(o.ra,o.dec)
     if not (0<o.radius<=30 and 0<o.match<=o.radius and 0<=o.tolerance<1 and o.limit>=0):
         p.error('Require 0 < match <= radius <= 30, 0 <= tolerance < 1 and nonnegative limit')
     if o.archive and o.local:p.error('Cannot combine --archive with --local')
     if o.archive:os.environ['ROMAN_ARCHIVE_ONLY']='1'
-    if o.l4 and (not o.l4.is_dir() or o.official=='rerun'):p.error('Specify a valid --l4 directory in auto or archive mode')
-    if o.epsf_dir and (not o.epsf_dir.is_dir() or o.official=='rerun'):
-        p.error('--epsf-dir needs a local directory and archived L4 catalogs')
+    if o.method!='dual' and o.official:p.error('--official is only for legacy dual mode')
+    if o.plot_only and (not o.out or o.local or o.archive or o.l4 or o.plan or o.no_figures or o.diagnostics or o.epsf_dir or o.official):
+        p.error('--plot-only needs an existing --out, coordinates and optional --limit')
+    o.official=o.official or 'auto'
+    if o.method=='l4' and o.local:p.error('For L4-only use --l4 DIR, not --local')
+    if o.l4 and (not o.l4.is_dir() or o.official=='rerun' or o.method in ('official','crowdscope')):
+        p.error('Specify a valid L4 directory and an archive-consuming method')
+    if o.epsf_dir and (not o.epsf_dir.is_dir() or o.method not in ('all','dual') or o.official=='rerun'):
+        p.error('--epsf-dir needs a local directory and a comparison including archived L4')
     return o
+
+
+def select(o):
+    if o.method!='l4':return coord.resolve(o.ra,o.dec,local=o.local,filters=o.filters,level=2)
+    wanted={b.upper() for b in o.filters} if o.filters else coord.FILTERS
+    coord.check(wanted<=coord.FILTERS,'Unknown WFI filter')
+    if o.l4:
+        names=[p.name for p in o.l4.rglob('*_cat.parquet')]
+        keys=[n.replace('_cat.parquet','_cal.asdf') for n in names]
+    else:
+        # Metadata only; no L2 image is opened or staged.
+        listing=coord.search((o.ra,o.dec))
+        if listing['gaps']:print('WARNING: incomplete archive metadata',file=sys.stderr)
+        keys={f['name'].replace('_cat.parquet','_cal.asdf') for f in listing['files']}
+    return sorted(n for n in keys if coord.band(n,2) in wanted)
 
 
 def execute(o,out,products,cache,summary):
     import pandas as pd
-    import phot_crowd,phot_official,phot_compare
+    import phot_official as ref
+    from phot_compare import compare, compare_references
+    from copy import copy
     remote=not Path(products[0]).is_absolute()
-    paths=[str(phot_official.fetch(name,cache)) if remote else name for name in products]
-    manifest=pd.DataFrame([dict(file=Path(f).name,path=f,band=coord.band(f,2),staged=remote) for f in paths])
+    do_crowd=o.method in ('crowdscope','all','dual')
+    if o.method=='l4':paths=products
+    else:
+        paths=[]
+        for i,name in enumerate(products,1):
+            if remote:print('Staging L2',i,'/',len(products),name,flush=True)
+            paths.append(str(ref.fetch(name,cache)) if remote else name)
+    manifest=pd.DataFrame([dict(file=Path(f).name,path=f if o.method!='l4' else '',band=coord.band(f,2),
+                                staged=remote and o.method!='l4') for f in paths])
     manifest.to_csv(out/'inputs.csv',index=False)
-    print('Blind CrowdScope fit:',len(paths),'exposures',flush=True)
-    crowd=phot_crowd.run(paths,o.ra,o.dec,o.radius,out/'crowdscope')
-    crowd['source_id']=crowd.source_id.map(lambda k: f'C{int(k):06d}')
-    if crowd.duplicated(['file','source_id']).any() or set(crowd.file)!=set(manifest.file):
-        raise ValueError('Invalid CrowdScope exposure keys')
-    crowd.to_csv(out/'crowdscope'/'photometry.csv',index=False)
-    refs={} if o.official=='rerun' else phot_official.lookup(paths,o.l4)
-    official,log=phot_official.collect(paths,refs,remote,o,out/'official',cache)
-    catalog,phot=phot_compare.compare(crowd,official,log,o)
-    catalog.to_csv(out/'catalog.csv',index=False)
-    phot.to_csv(out/'photometry.csv',index=False)
-    phot[phot.status=='mutual'].to_csv(out/'comparison'/'matches.csv',index=False)
-    bands=[]
-    for band in sorted(manifest.band.unique()):
-        v=phot[phot.band==band];r=v.loc[v.strict,'ratio']
-        bands.append(dict(band=band,official_rows=int(v.label.count()),mutual=int(v.sep_arcsec.count()),
-                          strict=len(r),median_ratio=float(r.median()) if len(r) else None))
-    pd.DataFrame(bands).to_csv(out/'comparison'/'bands.csv',index=False)
-    n=sum(x['status']!='unavailable' for x in log)
-    summary.update(official_exposures=n,official_rows=len(official),sources=len(catalog),
-                   mutual=int(phot.sep_arcsec.count()),strict=int(phot.strict.sum()),bands=bands,
-                   row_classes=phot.class_code.value_counts().to_dict(),reference_log=log)
+    if do_crowd:
+        import phot_crowd
+        print('Independent CrowdScope fit:',len(paths),'exposures',flush=True)
+        crowd=phot_crowd.run(paths,o.ra,o.dec,o.radius,out/'crowdscope')
+        crowd['source_id']=crowd.source_id.map(lambda k:f'C{int(k):06d}')
+        if crowd.duplicated(['file','source_id']).any() or set(crowd.file)!=set(manifest.file):
+            raise ValueError('Invalid CrowdScope exposure keys')
+        crowd.to_csv(out/'crowdscope'/'photometry.csv',index=False)
+        summary['sources']=crowd.source_id.nunique()
+    branches={'l4':['l4'],'official':['official'],'crowdscope':[],
+              'dual':['dual'],'all':['l4','official']}[o.method]
+    refs={}; logs={};partial=False
+    for key in branches:
+        branch=copy(o);branch.official={'l4':'archive','official':'rerun','dual':o.official}[key]
+        folder=out/('l4' if key=='l4' else 'official')
+        local=ref.lookup(paths,o.l4) if branch.official!='rerun' else {}
+        df,log=ref.collect(paths,local,remote,branch,folder,cache)
+        log=[r for r in log if r['status']!='outside']
+        refs[key],logs[key]=df,log
+        n=sum(r['status']!='unavailable' for r in log)
+        scenes=sum('reconstructed_stars' in r for r in log)
+        partial |= n!=len(log) or not n or bool(branch.epsf_dir and branch.official!='rerun' and scenes!=n)
+        summary['branches'][key]=dict(available=n,requested=len(log),rows=len(df),reconstructed=scenes)
+        if o.method!='all' and not n:raise ValueError('No usable reference. Check '+str(folder/'availability.csv'))
+    if not do_crowd:
+        from astropy.coordinates import SkyCoord
+        df=refs[o.method].copy()
+        df['distance_arcsec']=SkyCoord(o.ra,o.dec,unit='deg').separation(SkyCoord(df.official_ra,df.official_dec,unit='deg')).arcsec
+        cat=df.sort_values(['distance_arcsec','file']);phot=cat
+    elif not branches:
+        from astropy.coordinates import SkyCoord
+        cat=crowd[['source_id','ra','dec']].drop_duplicates().copy()
+        cat['distance_arcsec']=SkyCoord(o.ra,o.dec,unit='deg').separation(SkyCoord(cat.ra,cat.dec,unit='deg')).arcsec
+        cat['class_code']='-';cat=cat.sort_values('distance_arcsec');phot=crowd
+    else:
+        rows=[];stats=[]
+        for key in branches:
+            master,pairs=compare(crowd,refs[key],logs[key],o)
+            pairs['reference']=key
+            if not rows:cat=master
+            else:
+                cat=cat.merge(master[['source_id','class_code','n_match']].rename(columns={'class_code':'rerun_class','n_match':'rerun_matches'}),on='source_id',validate='1:1')
+            rows.append(pairs)
+            for band in sorted(manifest.band.unique()):
+                v=pairs[pairs.band==band];rat=v.loc[v.strict,'ratio']
+                stats.append(dict(reference=key,band=band,official_rows=int(v.label.count()),mutual=int(v.sep_arcsec.count()),
+                                  strict=len(rat),median_ratio=float(rat.median()) if len(rat) else None))
+        phot=pd.concat(rows,ignore_index=True)
+        phot[phot.status=='mutual'].to_csv(out/'comparison'/'matches.csv',index=False)
+        pd.DataFrame(stats).to_csv(out/'comparison'/'bands.csv',index=False)
+        summary['bands']=stats
+        if o.method=='all':
+            compare_references(refs,logs,o,out)
+            if not any(x['available'] for x in summary['branches'].values()):
+                raise ValueError('Both reference branches unavailable; see availability tables')
+    cat.to_csv(out/'catalog.csv',index=False);phot.to_csv(out/'photometry.csv',index=False)
+    summary['status']='PARTIAL' if partial else 'COMPLETE'
+    summary['figures']='skipped'
     if not o.no_figures:
-        from phot_figures import render
-        render(out,o.ra,o.dec,o.radius,o.limit)
-    if not n:raise ValueError('No usable official exposure catalogs. See official/availability.csv; no comparison claimed.')
-    scenes=sum('reconstructed_stars' in x for x in log)
-    summary['reconstructed_frames']=scenes
-    summary['status']='COMPLETE' if n==len(paths) and (not o.epsf_dir or scenes==n) else 'PARTIAL'
-    print(summary['status'],n,'of',len(paths),'official exposures;',summary['mutual'],'pairs;',out)
+        from phot_report import report
+        summary['figures']='failed'
+        report(out,out/'figures',summary,o.limit)
+        if do_crowd and (o.diagnostics or o.epsf_dir):
+            from phot_figures import render
+            render(out,o.ra,o.dec,o.radius,o.limit)
+        summary['figures']='complete'
+    print(summary['status'],summary['branches'],out)
 
 
 def main():
     o=arguments()
     out=(o.out or coord.output(o.ra,o.dec,'phot')).absolute()
+    if o.plot_only:
+        from phot_report import redraw
+        return redraw(out,o)
     if not o.plan and (out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir())))):
         raise ValueError('Use a new or empty --out directory')
-    products=sorted(coord.resolve(o.ra,o.dec,local=o.local,filters=o.filters,level=2))
-    if not products:raise ValueError('No matching L2 coverage')
+    products=sorted(select(o))
+    if not products:raise ValueError('No matching products')
     if o.plan:
         for f in products:print(coord.band(f,2),f)
-        print(len(products),'L2 inputs; L4 availability not yet verified')
+        print(len(products),'candidate inputs; coverage and reference availability checked during processing')
         return
     out.mkdir(parents=True,exist_ok=True)
-    for name in ['official','crowdscope','comparison','figures']:(out/name).mkdir()
+    for name in ['official','l4','crowdscope','comparison','figures']:(out/name).mkdir()
     summary=dict(status='FAILED',ra=o.ra,dec=o.dec,radius_arcsec=o.radius,match_arcsec=o.match,
-                 tolerance=o.tolerance,mode=o.official,inputs=len(products),
+                 tolerance=o.tolerance,method=o.method,branches={},mode=o.official,inputs=len(products),
                  flux='nJy; CrowdScope finite-template estimates, not aperture corrected')
     try:
         with TemporaryDirectory(dir=out,prefix='.staging-') as cache:
