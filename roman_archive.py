@@ -107,13 +107,176 @@ def save(doc, path):
             w.writerow([*key, *groups[key]])
 
 
+def mjd(value):
+    from astropy.time import Time
+    import math
+    try:
+        t = float(value)
+    except (ValueError, TypeError):
+        t = Time(str(value), scale='utc').mjd
+    require(math.isfinite(t), 'Invalid MJD')
+    return t
+
+
+def observation(key, parent):
+    indices = parent.get('indices', {})
+    rows = [parent, indices.get('WFI', {}), indices.get('CAOM', {})]
+
+    def get(*names):
+        return next((str(row[n]).strip() for row in rows for n in names
+                     if row.get(n) not in (None, '')), '')
+
+    visit = get('visit_id', 'visit')
+    pid = get('pid', 'program_id', 'program', 'proposal_id')
+    roman = re.match(r'^[rR](\d{5})\d{14}(?:_|$)', key)
+    if not pid and roman:
+        pid = roman[1]
+    start = get('exposure_start_time', 't_min', 'mjd', 'start_time')
+    try:
+        time = mjd(start) if start else None
+    except (ValueError, ImportError):
+        # Legacy product-only replay can run without Astropy.
+        time = None
+    return dict(parent=key, pid=pid, visit=visit, detector=get('detector'),
+                band=parent['band'], start=start, mjd=time, region=get('region', 's_region'))
+
+
+def positions(path):
+    with Path(path).open(encoding='utf-8-sig', newline='') as stream:
+        data = []
+        for i, raw in enumerate(csv.DictReader(stream), 1):
+            row = {k.lower(): v for k, v in raw.items()}
+            label = row.get('id') or row.get('source_id') or row.get('name') or str(i)
+            data.append((label, *coord.validate(row['ra'], row['dec'])))
+    require(data and len({r[0] for r in data}) == len(data), 'Expected unique, nonempty coordinate list')
+    return data
+
+
+def crossmatch(targets, catalog, radius):
+    from astropy.coordinates import SkyCoord, search_around_sky
+    import astropy.units as u
+    require(0 < radius <= 648000, 'Invalid radius in arcsec')
+    def sky(rows):
+        return SkyCoord([r[1] for r in rows], [r[2] for r in rows], unit='deg')
+    i, j, sep, _ = search_around_sky(sky(targets), sky(catalog), radius*u.arcsec)
+    return sorted([(targets[x][0], catalog[y][0], float(d)) for x, y, d in zip(i, j, sep.arcsec)],
+                  key=lambda r: (r[0], r[2], r[1]))
+
+
+def select_parents(m, a):
+    start, end = getattr(a, 'start', None), getattr(a, 'end', None)
+    require(start is None or end is None or start <= end, 'Reversed time interval')
+    selected = {}
+    for key, parent in m['parents'].items():
+        row = observation(key, parent)
+        def matches(field, options):
+            def norm(s):
+                return str(int(s)) if field == 'pid' and s.isdecimal() else s.upper()
+            return not options or norm(row[field]) in map(norm, options)
+        if not all(matches(k, getattr(a, k, None)) for k in ('pid', 'visit', 'detector', 'parent')):
+            continue
+        if not matches('band', a.filters):
+            continue
+        t = row['mjd']
+        if start is not None and (t is None or t < start) or end is not None and (t is None or t > end):
+            continue
+        hits = []
+        for label, ra, dec in getattr(a, 'points', []):
+            try:
+                if coord.inside((ra, dec), row['region']):
+                    hits.append(label)
+            except (ValueError, IndexError):
+                print('Warning: unresolved footprint:', key, label, file=sys.stderr)
+        if getattr(a, 'points', []) and not hits:
+            continue
+        selected[key] = dict(row, targets='|'.join(hits))
+    return selected
+
+
+def geometry(row):
+    import math
+    parts = row['region'].upper().split()
+    if parts[1:2] == ['ICRS']:
+        del parts[1]
+    if not parts or parts[0] not in ('POLYGON', 'CIRCLE'):
+        print('Warning: missing or unsupported region:', row['parent'], file=sys.stderr)
+        return None, []
+    shape = parts[0].lower()
+    coords = list(map(float, parts[1:]))
+    valid = (len(coords) == 3 and 0 < coords[2] < 180 if shape == 'circle'
+             else len(coords) >= 6 and not len(coords) % 2)
+    require(valid and all(map(math.isfinite, coords)) and all(abs(d) <= 90 for d in coords[1::2]),
+            'Invalid footprint')
+    return shape, coords
+
+
+def overview(rows, targets, path):
+    import numpy as np
+    from astropy.coordinates import SkyCoord
+    import astropy.units as u
+    from matplotlib.figure import Figure
+    fig = Figure(figsize=(11, 5), layout='constrained')
+    timeline, sky = fig.subplots(1, 2)
+    anchor = targets[0][1] if targets else None
+    colors = {b: 'C' + str(i % 10) for i, b in enumerate(sorted({r['band'] for r in rows}))}
+    for row in rows:
+        color = colors[row['band']]
+        if row['mjd'] is not None:
+            timeline.scatter(row['mjd'], row['band'], color=color)
+        shape, c = geometry(row)
+        if not shape:
+            continue
+        if anchor is None:
+            anchor = c[0]
+        if shape == 'circle':
+            ring = SkyCoord(*c[:2], unit='deg').directional_offset_by(np.linspace(0, 360, 181)*u.deg, c[2]*u.deg)
+        else:
+            ring = SkyCoord(c[::2]+c[:1], c[1::2]+c[1:2], unit='deg')
+        sky.plot(ring.ra.wrap_at((anchor+180)*u.deg).deg, ring.dec.deg, color=color, alpha=.7)
+    for label, ra, dec in targets:
+        sky.plot((ra-anchor+180)%360-180+anchor, dec, 'k+')
+    timeline.set(title='Exposure starts', xlabel='MJD (UTC)', ylabel='Band')
+    timeline.ticklabel_format(axis='x', useOffset=False)
+    sky.set(title='Parent footprints', xlabel='Wrapped RA (deg)', ylabel='Dec (deg)')
+    sky.invert_xaxis()
+    with path.open('xb') as stream:
+        fig.savefig(stream, format='png', dpi=140)
+
+
+def export_views(a, jobs, m):
+    ids = {k for f, _ in jobs for k in f['parents']}
+    rows = sorted((r for k, r in a.selected.items() if k in ids),
+                  key=lambda r: (r['mjd'] is None, r['mjd'] or 0, r['parent']))
+    if a.timeline:
+        with a.timeline.open('x', newline='', encoding='utf8') as stream:
+            writer = csv.DictWriter(stream, 'parent pid visit detector band start mjd targets region'.split())
+            writer.writeheader()
+            writer.writerows(rows)
+    if a.footprints:
+        with a.footprints.open('x', encoding='utf8') as stream:
+            print('# Region file format: DS9 version 4.1\nicrs', file=stream)
+            for row in rows:
+                shape, coords = geometry(row)
+                if shape:
+                    print(shape + '(' + ','.join(map(str, coords)) + ') # text={' + row['parent'] + '}', file=stream)
+    if a.overview:
+        overview(rows, a.points, a.overview)
+    if a.catalog:
+        targets = a.points or [('manifest', *coord.validate(*m['position']))]
+        pairs = crossmatch(targets, positions(a.catalog), a.radius)
+        with a.matches.open('x', newline='', encoding='utf8') as stream:
+            w = csv.writer(stream)
+            w.writerow(['target_id', 'catalog_id', 'separation_arcsec'])
+            w.writerows(pairs)
+
 def choose(m, a):
+    a.selected = select_parents(m, a)
     require(all(1 <= i <= len(m['files']) for i in a.ids or []), 'ID outside this inventory')
     jobs = []
     for f in m['files']:
         if ((not a.ids or f['id'] in a.ids) and (not a.level or f['level'].upper() in a.level) and
                 (not a.kind or f['kind'].lower() in a.kind) and
-                (not a.filters or set(a.filters).intersection(bands(m, f)))):
+                set(a.selected).intersection(f['parents'])):
             jobs.append((f, a.out / relative(m, f)))
     if a.download:
         require(jobs, 'No matching files')
@@ -277,7 +440,41 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--plan', action='store_true', help='Preview only (default)')
     mode.add_argument('--download', action='store_true', help='Transfer selected manifest entries')
+    for key in ('pid', 'visit', 'detector', 'parent'):
+        p.add_argument('--' + key, nargs='+', action='extend')
+    for key in ('start', 'end'):
+        p.add_argument('--' + key, type=mjd, help='Inclusive UTC ISO or MJD')
+    p.add_argument('--batch',type=Path,help='Query metadata for each id,ra,dec CSV row; --out must be new')
+    p.add_argument('--targets', type=Path, help='Offline CSV: id,ra,dec (degrees)')
+    p.add_argument('--timeline', type=Path, help='Selected observations CSV')
+    p.add_argument('--overview', type=Path, help='Time and footprint PNG')
+    p.add_argument('--footprints', type=Path, help='Selected DS9 regions')
+    p.add_argument('--catalog', type=Path, help='Local CSV: id,ra,dec')
+    p.add_argument('--matches', type=Path, help='All nearby pairs CSV')
+    p.add_argument('--radius', type=float, default=1., help='Match radius in arcsec')
     a = p.parse_args(argv)
+    if a.batch:
+        if any((a.download,a.manifest,a.save,a.position,a.targets,a.filters,a.level,a.kind,a.ids,a.all,a.timeline,
+                a.catalog,a.matches,a.pid,a.visit,a.detector,a.parent,a.start is not None,a.end is not None,a.overview,a.footprints)):
+            p.error('--batch queries metadata only; use --out and filter the resulting manifests separately')
+        points=positions(a.batch);a.out.mkdir(parents=True)
+        failed=False
+        with (a.out/'batch.csv').open('x',newline='') as stream:
+            w=csv.writer(stream);w.writerow(['id','ra','dec','manifest','products','gaps','status'])
+            for i,(label,ra,dec) in enumerate(points,1):
+                path=a.out/f'target_{i:05d}.json'
+                try:
+                    data=coord.search((ra,dec));save(freeze(data),path)
+                    gaps=len(data['gaps']);failed |= bool(gaps)
+                    w.writerow([label,ra,dec,path.name,len(data['files']),gaps,'PARTIAL' if gaps else 'COMPLETE'])
+                except Exception as exc:
+                    failed=True;w.writerow([label,ra,dec,'','','',type(exc).__name__])
+                stream.flush()
+        return int(failed)
+    if a.targets and not a.manifest:
+        p.error('--targets requires --manifest')
+    if bool(a.catalog) != bool(a.matches):
+        p.error('Supply both --catalog and --matches')
     a.out = a.out.expanduser()
     try:
         if a.manifest:
@@ -291,7 +488,9 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
         m = load(doc)
         if m.get('gaps'):
             print(f"Warning: {len(m['gaps'])} archive gaps; coverage may be incomplete", file=sys.stderr)
+        a.points = positions(a.targets) if a.targets else []
         jobs = choose(m, a)
+        export_views(a, jobs, m)
         total = received = ready = unknown = errors = 0
         pending = []
         for f, path in jobs:

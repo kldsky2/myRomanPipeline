@@ -23,12 +23,12 @@ R = np.hypot(X, Y)
 STEP = .055
 
 
-def _psf(im, err, good, center):
+def _psf(im, err, good, center, *, exclude=90., min_sn=12., max_stars=900, audit=None, bright_check=False, tables_only=False):
     smooth = nd.gaussian_filter(np.where(good, im, np.median(im[good])), .7)
     y, x = np.where((smooth == nd.maximum_filter(smooth, 5)) &
                     (im > np.median(im[good])+5*err) & nd.minimum_filter(good, 3))
     use = ((x >= 5) & (y >= 5) & (x < im.shape[1]-5) & (y < im.shape[0]-5)
-           & (np.hypot(x-center[0], y-center[1]) > 90))
+           & (np.hypot(x-center[0], y-center[1]) > exclude))
     i = np.flatnonzero(use)
     i = i[np.argsort(-smooth[y[i], x[i]])[:14000]]
     x, y = x[i], y[i]
@@ -47,22 +47,44 @@ def _psf(im, err, good, center):
     ties = np.flatnonzero(ok)
     ties = ties[np.argsort(-sn[ties])[:3500]]
     norm = z[:, R <= 3].sum(1)
-    j = np.flatnonzero(ok & (sn > 12) & (z[:, R > 3.2].max(1) < .32*peak)
+    j = np.flatnonzero(ok & (sn > min_sn) & (z[:, R > 3.2].max(1) < .32*peak)
                        & (z.min((1, 2)) > -.35*peak) & (norm > .5*peak))
-    j = j[np.argsort(-sn[j])[:900]]
+    j = j[np.argsort(-sn[j])[:max_stars]]
     if len(j) < 16:
         raise ValueError(f'Insufficient clean PSF stars: {len(j)} < 16')
-    coords = [(a-b[j, None, None]).ravel() for a, b in ((Y, dy), (X, dx))]
-    edges = np.arange(-20.5, 21)/4
+    def build(j):
+        coords = [(a-b[j, None, None]).ravel() for a, b in ((Y, dy), (X, dx))]
+        edges = np.arange(-20.5, 21)/4
 
-    def hist(w):
-        return nd.gaussian_filter(np.histogram2d(*coords, bins=[edges]*2, weights=w)[0], .83)
+        def hist(w):
+            return nd.gaussian_filter(np.histogram2d(*coords, bins=[edges]*2, weights=w)[0], .83)
 
-    ps = np.maximum(0, hist((z[j]/norm[j, None, None]).ravel())/np.maximum(hist(None), .01))
-    ps[np.hypot(*np.mgrid[-20:21, -20:21]) > 18] = 0
-    if not np.isfinite(ps.sum()) or ps[20, 20] < .5*ps.max() or ps.sum() <= 0:
-        raise ValueError('Invalid empirical PSF core')
-    return ps*16/ps.sum(), np.c_[x+dx, y+dy][ties], len(j)
+        ps = np.maximum(0, hist((z[j]/norm[j, None, None]).ravel())/np.maximum(hist(None), .01))
+        ps[np.hypot(*np.mgrid[-20:21, -20:21]) > 18] = 0
+        if not np.isfinite(ps.sum()) or ps[20, 20] < .5*ps.max() or ps.sum() <= 0:
+            raise ValueError('Invalid empirical PSF core')
+        return ps*16/ps.sum()
+
+    ps = build(j)
+    if audit is not None:
+        audit.update(x=x[j]+dx[j], y=y[j]+dy[j], dx=dx[j], dy=dy[j], peak=peak[j],
+                     snr=sn[j], norm=norm[j], width=np.sqrt(width2[j]))
+        if bright_check:
+            # Internal experiment only. Separate training and validation by
+            # brightness-stratified rank; never change the production PSF.
+            k=np.arange(len(j)); held=k%5==0; bright=k<len(j)//3
+            audit.update(held=held, bright=bright)
+            if ((~held)&bright).sum()>=16 and (held&bright).sum()>=4:
+                templates=np.stack([build(j[~held]),build(j[~held&bright])]); audit['templates']=templates
+                for tag,template in zip(('general','bright_only'),templates):
+                    ii=j[held]; n=len(ii)
+                    coords=np.stack([20+4*(a-b[ii,None,None]) for a,b in ((Y,dy),(X,dx))])
+                    profile=nd.map_coordinates(template,coords,order=1,mode='constant')
+                    obs=z[ii]; amp=np.sum(obs*profile,axis=(1,2))/np.sum(profile**2,axis=(1,2))
+                    frac=np.full(len(j),np.nan)
+                    frac[held]=np.linalg.norm(obs-amp[:,None,None]*profile,axis=(1,2))/np.linalg.norm(obs,axis=(1,2))
+                    audit[tag]=frac
+    return ps, np.c_[x+dx, y+dy][ties], len(j)
 
 
 def _align(ref, sky):
@@ -115,7 +137,7 @@ def _mesh(data, valid):
         tuple(np.meshgrid(*[np.clip(np.arange(n), a[0], a[-1]) for n, a in zip((h, w), nodes)], indexing='ij')))
 
 
-def _prepare(a, path, center, radius, ref):
+def _prepare(a, path, center, radius, ref, options=None, destination=None):
     t = a.meta
     band = str(t.instrument.optical_element)
     if (t.exposure.type != 'WFI_IMAGE' or not band.startswith('F') or
@@ -138,7 +160,11 @@ def _prepare(a, path, center, radius, ref):
     good = (a.dq[sl] == 0) & (a.dq2[sl] == 0) & np.isfinite(im+err) & (err > 0)
     if good.mean() < .3:
         raise ValueError('Insufficient usable detector pixels')
-    ps, ties, nstar = _psf(im, err, good, c-lo)
+    refs={} if options else None
+    ps, ties, nstar = _psf(im, err, good, c-lo, audit=refs, **(options or {}))
+    if refs is not None:
+        from roman_training import save_refs
+        save_refs(destination,path,lo,refs,ps,options)
 
     def offsets(p):
         sky = SkyCoord(*wcs(*p.T, with_bounding_box=False), unit='deg')
@@ -354,7 +380,7 @@ def _search(frames, radius, out):
     return p
 
 
-def run(paths, ra, dec, radius, out):
+def run(paths, ra, dec, radius, out, options=None):
     """Fit a common sky list, with independent native-frame amplitudes.
 
     Center in decimal degrees, radius in arcseconds. Input paths must be
@@ -377,7 +403,7 @@ def run(paths, ra, dec, radius, out):
     for path in paths:
         try:
             with asdf.open(path, mode='r') as h:
-                f = _prepare(h['roman'], path, center, radius, frames[0].sky if frames else None)
+                f = _prepare(h['roman'], path, center, radius, frames[0].sky if frames else None, options, out)
         except Exception as exc:
             raise ValueError(f'{path.name}: {exc}') from exc
         frames.append(f)

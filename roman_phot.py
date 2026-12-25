@@ -45,7 +45,21 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     select_ids.add_argument('--source-file',type=Path,help='One ID per line or CSV with source_id,alias')
     p.add_argument('--distance-min',type=float,help='Inclusive minimum separation for source plots (arcsec)')
     p.add_argument('--distance-max',type=float,help='Inclusive maximum separation for source plots (arcsec)')
+    p.add_argument('--psf-audit',action='store_true',help='Save actual empirical PSF training stars and diagnostics')
+    p.add_argument('--bright-check',action='store_true',help='Additional held-out bright-star experiment; does not replace the fitted template')
+    p.add_argument('--psf-min-sn',type=float,help='Training peak S/N > threshold (default 12; minimum 8)')
+    p.add_argument('--psf-max-stars',type=int,help='Training star cap per exposure, 16..14000')
+    p.add_argument('--psf-exclude',type=float,help='Central exclusion radius in detector pixels (default 90)')
     o=p.parse_args()
+    o.training=None
+    if o.psf_audit or o.bright_check or any(v is not None for v in [o.psf_min_sn,o.psf_max_stars,o.psf_exclude]):
+        if o.method in ('l4','official') or o.plot_only or o.plan:p.error('Training requires a new CrowdScope fit')
+        params=dict(min_sn=12. if o.psf_min_sn is None else o.psf_min_sn,
+                    max_stars=900 if o.psf_max_stars is None else o.psf_max_stars,
+                    exclude=90. if o.psf_exclude is None else o.psf_exclude,bright_check=o.bright_check,tables_only=o.no_figures)
+        if not (8<=params['min_sn']<float('inf') and 16<=params['max_stars']<=14000 and 0<=params['exclude']<1203):
+            p.error('Invalid PSF training settings')
+        o.training=params
     o.interval=None
     if o.distance_min is not None or o.distance_max is not None:
         import math
@@ -113,7 +127,8 @@ def execute(o,out,products,cache,summary):
     if do_crowd:
         import phot_crowd
         print('Independent CrowdScope fit:',len(paths),'exposures',flush=True)
-        crowd=phot_crowd.run(paths,o.ra,o.dec,o.radius,out/'crowdscope')
+        summary['training']=o.training
+        crowd=phot_crowd.run(paths,o.ra,o.dec,o.radius,out/'crowdscope',options=o.training)
         crowd['source_id']=crowd.source_id.map(lambda k:f'C{int(k):06d}')
         if crowd.duplicated(['file','source_id']).any() or set(crowd.file)!=set(manifest.file):
             raise ValueError('Invalid CrowdScope exposure keys')

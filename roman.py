@@ -9,6 +9,10 @@ TOOLS = dict(qa='phot_qa.py', archive='roman_archive.py', phot='roman_phot.py', 
              mosaic='wfi_stage1.py', review='review_mosaic.py', test='test_rwfi_offline.py')
 
 
+EXTENSIONS = 'catalog detector cutout psf forced inject viewer timing difference sed planning spectra shape'.split()
+TOOLS.update({name:'roman_'+name+'.py' for name in EXTENSIONS})
+
+
 def main():
     args=sys.argv[1:]
     if args and args[0] in TOOLS:
@@ -40,7 +44,23 @@ Stages:
            --plot-only redraws a saved run without archive access or fitting.
            --radius ARCSEC, --l4 DIR, --official auto|archive|rerun, --plan.
   review   Check an existing mosaic's metadata, not the pixel values.
-  test     Run offline software tests without sky coordinates.
+  test     Baseline tests. For all installed extensions use unittest discover.
+  qa       Inspect cached PSF, residuals and flux ratios offline.
+
+Optional tools (use STAGE -h; different input schemas, see EXTENSIONS.md):
+  catalog    Local crossmatch or explicit PS1 query
+  detector   Ramp, quality flags, reference arrays and local ExposurePipeline
+  cutout     Celestial FITS/ASDF crop to FITS, grid and ellipse
+  psf        STPSF field/grid generation or reference-star checks
+  forced     Fixed-position aperture and optional PSF fluxes
+  inject     Paired blank and forced injection trials
+  viewer     Local HTML blink, overlays and candidate tables
+  timing     Same-band relative photometry, periodogram and folding
+  difference Aligned FITS difference photometry and optional GIF
+  sed        AB, colors, extinction and Synphot model comparison
+  planning   Visibility, background, S/N, gridded sensitivity and simulation
+  spectra    Rectified stamp extraction, not a grism calibration
+  shape      Observed image moments and single Sersic fit
 
 Inputs and outputs:
   --local DIR     Read local L2 data only. Quote paths containing spaces.
@@ -98,7 +118,7 @@ Examples (run from any project directory; edit the paths for your system):
   # Run the offline tests.
   python "$R" test''')
             return 0
-    if name not in ('review','test','phot','archive','qa') and len(args)>=2 and not any(s in args for s in ('-h','--help')):
+    if name in ('l2','mosaic','preview','core') and len(args)>=2 and not any(s in args for s in ('-h','--help')):
         force='--archive' in args
         if force and '--plot-only' in args: raise ValueError('--plot-only cannot use --archive')
         if force: args.remove('--archive')

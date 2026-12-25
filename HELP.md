@@ -1,3 +1,5 @@
+See [Extensions and additional examples](EXTENSIONS.md) for batch archives, detector diagnostics, cutouts, field tools, PSF training audits, forced photometry, time series, SEDs, planning and simulations.
+
 # Roman WFI pipeline: command guide
 
 Keep the Python files together. You can work in any directory. The examples use Bash or Zsh and assume an active Python environment with the Roman dependencies. Use `jwst_analysis` for local screening and previews on this workstation. For `core` or `mosaic`, switch to a compatible environment with `romancal` before running the command. All stages use the same interpreter as the launcher.
