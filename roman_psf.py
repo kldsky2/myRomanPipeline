@@ -8,13 +8,13 @@ from roman_forced import conversions, settings, setup, positions, measure
 
 def generate(a):
     import numpy as np
-    if a.grid:
+    if a.grid is not None:
         if not 2 <= a.grid <= 9:
             raise ValueError('Grid side must be 2..9')
         axis = np.linspace(0, 4087, a.grid)
         points = [(x, y) for y in axis for x in axis]
     else:
-        points = a.point
+        points = [tuple(a.point)]
     if not all(0 <= x <= 4087 and 0 <= y <= 4087 for x, y in points):
         raise ValueError('Field outside 0..4087')
     if not (a.size >= 5 and a.size % 2 and a.oversample >= 1 and a.nlambda >= 1):

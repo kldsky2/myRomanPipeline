@@ -101,6 +101,19 @@ class ScienceTests(unittest.TestCase):
         self.assertNotIn('ab', self.output('forced', 'noee.json', 'im.npz', 'xy.csv')['rows'][0]['aperture'])
         self.assertIn('EE must', self.run_cli('forced', 'im.npz', 'xy.csv', '--ee', '0', '--out', 'bad.json', fail=True))
 
+    def test_psf_point_and_grid(self):
+        # Reach the data check without loading optics or downloading files.
+        args = ('generate', '--data', '.', '--filter', 'F158', '--detector', 'WFI01', '--out', 'point')
+        for coords, expected in [
+                (('--point', '2044', '2044'), 'version.txt'),
+                (('--grid', '3'), 'version.txt'),
+                (('--grid', '0'), 'Grid side'),
+                (('--point', '4088', '1'), 'Field outside'),
+                (('--point', '1', '2', '--grid', '2'), 'not allowed')]:
+            with self.subTest(coords=coords):
+                self.assertIn(expected, self.run_cli('psf', *args, *coords, fail=True))
+        self.assertFalse((self.root/'point').exists())
+
     def test_psf(self):
         r = self.output('psf', 'psf.json', 'refs', 'im.npz', 'xy.csv', '--psf', 'k.npy')
         self.assertEqual(r['references'], ['star'])
