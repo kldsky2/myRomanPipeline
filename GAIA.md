@@ -23,6 +23,26 @@ Supply an existing WFI L2 image for pointing, WCS extent and exposure start. The
 
 Optional filters: `--max-ruwe` and `--clean`. DR3 clean requires clear duplicated_source and non_single_star. DR4 clean requires clear blended and unreliable_astrometry and the exact astrometry_origin tag all_source_astrometry. These are conservative project rules, not a universal single-star definition. Confirm the field semantics and counts for your release before adopting them. Missing requested fields fail, unknown flags are rejected. Without cuts this is an engineering baseline. Proper motion, quality and crowding selection can alter the reference population. Verify selection with held-out stars and an independent catalog when available.
 
+## Explicit RomanCal/STCAL Gaia DR3 S3 route
+
+ESA TAP is still the default. No automatic backend or release switch occurs.
+
+```sh
+# Local capability only. This does not probe S3 or ESA.
+python "$R" gaia versions --backend s3 --cache "$G"
+# Authorizes a real anonymous S3 cone read when no covering snapshot exists.
+python "$R" gaia query --backend s3 --release dr3 --online --cache "$G" --image "$I" --out refs_s3
+PIN=$(python -c 'import json;print(json.load(open("refs_s3/gaia.json"))["snapshot"]["sha256"])')
+python "$R" gaia prepare --backend s3 --release dr3 --offline --cache "$G" --image "$I" --pin "${PIN:?}" --out replay_s3
+python "$R" detector calibrate "$RAW" --l2 "$I" --full --cache "$HOME/crds_cache" --context roman_0104.pmap \
+    --gaia-backend s3 --gaia-release dr3 --gaia-cache "$G" --gaia-pin "${PIN:?}" --out full_s3
+python "$R" gaia evaluate --run full_s3 --out residuals_s3
+```
+
+`--backend s3` uses STCAL get_catalog with GAIADR3_S3, not TAP. `--release dr3` is mandatory for query/update/prepare. STCAL reads HATS partitions via PyArrow. Actual bytes read may exceed the returned table size. `--limit` applies **after** the read, not as a network budget. No row truncation is accepted. `update` explicitly refreshes a cone. No automatic download inside `detector calibrate`.
+
+Snapshots under `gaia_store/GAIADR3_S3` contain unpropagated rows (epoch=None). At preparation, STCAL's own `_correct_for_proper_motion` is applied once to a masked copy at exposure start in decimal years. This private adapter was tested against STCAL 1.21.0; missing support fails closed. `ref_epoch` stays the raw catalog epoch; use `target_decimalyear` for output positions. Earth is not a Roman ephemeris. Invalid PM/parallax rows are dropped. Missing integer identifiers, duplicate identifiers or unsupported quality overrides stop the run. Do not use `--clean`, `--max-ruwe` or `--no-parallax` with S3. The query footprint, filtering and held-out subset can differ from unmodified RomanCal; test fitting and sky residuals independently.
+
 ## Offline calibration and evaluation
 
 ```sh

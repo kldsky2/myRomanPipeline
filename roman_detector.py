@@ -211,6 +211,7 @@ def main(argv=None):
     p.add_argument('--grow','--n-pix-grow-sat',type=int,action='append',help='Official growth radius; saturation always includes zero and default')
     p.add_argument('--backup',type=int,help='Official backward flagging count')
     p.add_argument('--full',action='store_true',help='Enable source_catalog and tweakreg; local absolute catalog required')
+    p.add_argument('--gaia-backend',choices=['tap','s3'],help='Offline snapshot type; s3 requires --gaia-release dr3')
     p.add_argument('--gaia-release', choices=['dr3','dr4','latest'],help='Offline Gaia snapshot for --full; requires --l2 and --gaia-cache')
     p.add_argument('--gaia-cache', type=Path)
     p.add_argument('--gaia-pin', help='Exact cached Gaia SHA256')
@@ -225,8 +226,11 @@ def main(argv=None):
     p.add_argument('--cache', help='Local CRDS root')
     p.add_argument('--context', help='Pinned Roman pmap name')
     a = p.parse_args(argv)
-    if any([a.gaia_release,a.gaia_cache,a.gaia_pin is not None,a.gaia_clean,
+    if any([a.gaia_backend,a.gaia_release,a.gaia_cache,a.gaia_pin is not None,a.gaia_clean,
             a.gaia_max_ruwe is not None,a.gaia_holdout is not None]):
+        if a.gaia_backend=='s3':
+            from gaia_s3 import require_options
+            require_options(a.gaia_release,a.gaia_clean,a.gaia_max_ruwe,True)
         if not (a.full and a.mode=='calibrate' and a.gaia_cache and a.gaia_release and a.l2 and not a.abs_refcat):
             p.error('Gaia requires calibrate --full --l2 FILE --gaia-release VERSION --gaia-cache DIR; omit --abs-refcat')
     if Path(a.out).exists() or Path(a.out).is_symlink():p.error('Use a new output')

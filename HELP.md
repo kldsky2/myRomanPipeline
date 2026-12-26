@@ -218,6 +218,8 @@ For individual arguments, run `python "$R" STAGE --help` with `l2`, `preview`, `
 
 ## Gaia and absolute registration
 
+For RomanCal/STCAL GAIADR3_S3 instead of ESA, check `python roman.py gaia versions --backend s3` locally. See GAIA.md for `--backend s3 --release dr3` and offline `detector calibrate --gaia-backend s3`.
+
 See [GAIA.md](GAIA.md) for version probes, offline cache replay, Gaia-mode calibration and held-out comparisons. `python roman.py gaia versions --online` checks ESA table metadata only. Use `python roman.py gaia -h` for available commands.
 
 ## Integrated archive, detector and simulation tools

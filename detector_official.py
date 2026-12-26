@@ -189,7 +189,7 @@ def pipeline(path,args,inventory,report,local):
             if args.gaia_release:
                 dest.mkdir()
                 gaia = prepare(log['pair']['path'],args.gaia_cache,args.gaia_release,dest/'gaia',
-                               pin=args.gaia_pin,clean=args.gaia_clean,max_ruwe=args.gaia_max_ruwe,
+                               backend=args.gaia_backend or 'tap',pin=args.gaia_pin,clean=args.gaia_clean,max_ruwe=args.gaia_max_ruwe,
                                holdout=.2 if args.gaia_holdout is None else args.gaia_holdout)
                 if gaia['status']!='READY':
                     raise ValueError('Too few Gaia stars; inspect gaia/gaia.json')

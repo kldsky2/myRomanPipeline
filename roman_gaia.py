@@ -56,9 +56,14 @@ def split(table, holdout):
     return table[~flag], table[flag]
 
 
-def prepare(image, cache, release, out, *, online=False, refresh=False, pin=None,
+def prepare(image, cache, release, out, *, backend="tap", online=False, refresh=False, pin=None,
             limit=100000, margin=120., holdout=.2, clean=False, max_ruwe=None, parallax=True):
     import roman_datamodels as rdm
+    if backend=='s3':
+        from gaia_s3 import fetch_s3, positions, require_options
+        require_options(release,clean,max_ruwe,parallax)
+    elif backend!='tap':
+        raise ValueError('Unknown Gaia backend')
     image, out = Path(image).resolve(strict=True), Path(out).absolute()
     if out.exists() or out.is_symlink():
         raise FileExistsError('Use a new Gaia output directory')
@@ -68,13 +73,18 @@ def prepare(image, cache, release, out, *, online=False, refresh=False, pin=None
         if type(m).__name__ != 'ImageModel' or str(m.meta.exposure.type) != 'WFI_IMAGE':
             raise ValueError('Need a WFI_IMAGE L2 ImageModel')
         footprint = cone(m, margin)
-        raw, snap = fetch(cache, release, *footprint, online=online, refresh=refresh, limit=limit, pin=pin)
-        chosen = snap['release']
         epoch = Time(m.meta.exposure.start_time)
-        pos, stats = propagate(raw, chosen, epoch, clean=clean, max_ruwe=max_ruwe, parallax=parallax)
+        opts=dict(online=online,refresh=refresh,limit=limit,pin=pin)
+        if backend=='s3':
+            raw,snap=fetch_s3(cache,*footprint,**opts)
+            pos,stats=positions(raw,epoch)
+        else:
+            raw,snap=fetch(cache,release,*footprint,**opts)
+            pos,stats=propagate(raw,snap['release'],epoch,clean=clean,max_ruwe=max_ruwe,parallax=parallax)
+        chosen=snap['release']
         if not len(pos):
             raise ValueError('No eligible astrometric solutions')
-        x, y = m.meta.wcs.invert(pos['RA'].data, pos['DEC'].data)
+        x, y = m.meta.wcs.invert(np.asarray(pos['RA']), np.asarray(pos['DEC']))
         h,w = m.data.shape
         inside = (x>=-.5)&(x<w-.5)&(y>=-.5)&(y<h-.5)
         pos = pos[inside]
@@ -83,11 +93,11 @@ def prepare(image, cache, release, out, *, online=False, refresh=False, pin=None
         pos['predicted_x'], pos['predicted_y'] = x[inside], y[inside]
         identity = exposure(m)
     # Distinct IDs can share a position. Do not weight such a position twice.
-    _, idx, counts = np.unique(np.stack((pos['RA'], pos['DEC']), axis=1), axis=0,
+    _, idx, counts = np.unique(np.stack((np.asarray(pos['RA']), np.asarray(pos['DEC'])), axis=1), axis=0,
                                 return_inverse=True, return_counts=True)
     unique = pos[counts[idx.ravel()]==1]
     train, test = split(unique, holdout)
-    report = dict(image=str(image), identity=identity, requested=release, release=chosen,
+    report = dict(backend=backend,image=str(image), identity=identity, requested=release, release=chosen,
                   cone_deg=list(footprint), margin_arcsec=margin, snapshot=snap, propagation=stats,
                   in_frame=len(pos), duplicate_positions=len(pos)-len(unique),
                   holdout_fraction=holdout, candidates=len(train), held_out=len(test),
@@ -135,7 +145,7 @@ def check_reference(path):
             raise ValueError('Expected unmasked coordinates in degrees')
     if not np.all((ra>=0)&(ra<360)&(dec>=-90)&(dec<=90)):
         raise ValueError('Invalid reference coordinates')
-    if len(tab)<10 or len(np.unique(np.stack((ra,dec),axis=1),axis=0))!=len(tab):
+    if len(tab)<10 or len(np.unique(np.stack((np.asarray(ra),np.asarray(dec)),axis=1),axis=0))!=len(tab):
         raise ValueError('Need at least ten distinct stars; remove duplicates')
     return dict(sha256=digest(path), rows=len(tab), epoch_utc=tab.meta.get('epoch_utc'))
 
@@ -149,10 +159,11 @@ def main():
             'query':'Obtain or reuse a cone and prepare exposure references. Offline unless --online.',
             'prepare':'Prepare references from a verified cached cone only.',
             'update':'Refresh this footprint into a new snapshot and prepare references. Requires --online.'}[name])
+        q.add_argument('--backend',choices=['tap','s3'],default='tap',help='s3: STCAL GAIADR3_S3; explicitly request dr3')
         q.add_argument('--cache',type=Path,default=Path('references'))
         mode = q.add_mutually_exclusive_group()
         if name!='prepare':
-            mode.add_argument('--online',action='store_true',help='Allow ESA TAP access')
+            mode.add_argument('--online',action='store_true',help='Allow network access to the selected backend')
         mode.add_argument('--offline',action='store_true',help='Cache only (default)')
         if name=='versions':
             continue
@@ -182,6 +193,12 @@ def main():
         offline()
     iers.conf.auto_download=False
     if task=='versions':
+        if args.pop('backend')=='s3':
+            if args.get('online'):
+                p.error('S3 versions checks local capability only. Omit --online.')
+            from gaia_s3 import capability
+            print(json.dumps(capability(args['cache']),indent=2,allow_nan=False))
+            return 0
         data=versions(**args)
         data['meaning']='Highest compatible supported TAP release online or verified cached release offline; not a release calendar.'
         print(json.dumps(data,indent=2,allow_nan=False))

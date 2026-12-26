@@ -157,7 +157,15 @@ def _load(path, release, destination=None):
     m = table.meta['gaia_store']
     c = m['coverage']
     fields = m['fields']
-    if not (m['release'] == release and m['source'] == TAP and
+    if release == 'GAIADR3_S3':
+        from gaia_s3 import validate
+        validate(table)
+        if not (m['release']=='dr3' and m['source']==release and m['epoch_applied'] is False
+                and m['rows']==len(table)<=m['limit'] and fields==table.colnames
+                and c==_cone(c['ra'],c['dec'],c['radius']) and c['radius']<=1
+                and datetime.fromisoformat(m['queried_at']).tzinfo is not None):
+            raise ValueError('Invalid S3 snapshot metadata')
+    elif not (m['release'] == release and m['source'] == TAP and
             m['table'] == TABLES[release] and m['rows'] == len(table) <= m['limit'] and
             fields == table.colnames == REQUIRED + [k for k in OPTIONAL if k in fields] and
             c == _cone(c['ra'], c['dec'], c['radius']) and
