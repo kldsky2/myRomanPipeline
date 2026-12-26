@@ -2,7 +2,7 @@
 """Coordinate-first Roman WFI tools."""
 import argparse, os, sys, subprocess
 from pathlib import Path
-import coord
+import roman_coord as coord
 
 ROOT = Path(__file__).resolve().parent
 TOOLS = dict(qa='phot_qa.py', archive='roman_archive.py', phot='roman_phot.py', l2='roman_l2.py', preview='wfi_mosaic.py', core='official_core.py',
@@ -49,7 +49,7 @@ Stages:
 
 Optional tools (use STAGE -h; different input schemas, see EXTENSIONS.md):
   catalog    Local crossmatch or explicit PS1 query
-  detector   Ramp, quality flags, reference arrays and local ExposurePipeline
+  detector   Ramp, dq, saturation, compare, calibrate (core or full)
   cutout     Celestial FITS/ASDF crop to FITS, grid and ellipse
   psf        STPSF field/grid generation or reference-star checks
   forced     Fixed-position aperture and optional PSF fluxes
@@ -58,7 +58,7 @@ Optional tools (use STAGE -h; different input schemas, see EXTENSIONS.md):
   timing     Same-band relative photometry, periodogram and folding
   difference Aligned FITS difference photometry and optional GIF
   sed        AB, colors, extinction and Synphot model comparison
-  planning   Visibility, background, S/N, gridded sensitivity and simulation
+  planning   Visibility, S/N, check, simulate, review and recovery
   spectra    Rectified stamp extraction, not a grism calibration
   shape      Observed image moments and single Sersic fit
 

@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import astropy.units as u
 from astropy.coordinates import SkyCoord, search_around_sky
-import coord
+import roman_coord as coord
 
 TAP = 'https://mast.stsci.edu/vo-tap/api/v0.1/mast_catalogs/'
 

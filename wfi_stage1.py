@@ -528,7 +528,7 @@ Restart:
 Examples:
   python wfi_stage1.py 267.278701 -27.542513 --out ./mosaic --plot-only --rgb F213 F158 F106
   python wfi_stage1.py 177.00003001549 -62.20691022592 --filters F158 --l2 ./L2 --l3 ./L3 --out stage1_local""")
-    from coord import coordinate_float
+    from roman_coord import coordinate_float
     p.add_argument('ra',type=coordinate_float,help='ICRS right ascension in decimal degrees (0 <= RA < 360).')
     p.add_argument('dec',type=coordinate_float,help='ICRS declination in decimal degrees (-90 to +90 inclusive).')
     p.add_argument('--filters',nargs='+',type=str.upper,help='Select one or more imaging filters, e.g. F158 F184 (default: all matching bands).')
@@ -547,7 +547,7 @@ Examples:
     o=p.parse_args()
     ra,dec=o.ra,o.dec
     if not (0<=ra<360 and -90<=dec<=90):p.error('Invalid ICRS coordinates')
-    import coord, sys
+    import roman_coord as coord, sys
     out=(o.out or coord.output(ra,dec,'stage1')).absolute()
     if o.plot_only:
         if o.filters or o.l2 or o.l3 or o.no_l3 or o.scale is not None:

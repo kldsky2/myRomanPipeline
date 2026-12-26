@@ -13,7 +13,7 @@ def positions(path, image=None):
         if not image or Path(image).suffix=='.npz' or {'x','y'} & rows[0].keys():
             raise ValueError('Use either id,x,y or id,ra,dec (WFI L2 only)')
         import roman_datamodels as rdm
-        import coord
+        import roman_coord as coord
         with rdm.open(str(local(image))) as dm:
             pts=[]
             for r in rows:
@@ -222,7 +222,7 @@ def official(a):
     from romancal.time_domain_catalog import TimeDomainCatalogStep
     import roman_datamodels as rdm
     from astropy.table import Table
-    import coord
+    import roman_coord as coord
     image=local(a.image);catalog=local(a.catalog)
     with catalog.open(encoding='utf-8-sig') as f:rows=list(csv.DictReader(f))
     ids=[r['id'] for r in rows]

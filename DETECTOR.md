@@ -1,0 +1,19 @@
+Detector phase 1 — local WFI imaging
+
+Run from the source directory with a compatible Python environment. Use new outputs. Do not point at remote files. There is no download or network authorization switch; online work needs separate authorization and is outside this interface. Python socket guard and read-only local CRDS mode are not an OS sandbox.
+
+    python -B roman.py detector ramp exp_uncal.asdf --l2 L2 --l2-pixel 100 100 --pixel 106 104 --out ramp.json --pdf ramp.pdf
+    python -B roman.py detector dq exp_cal.asdf --pixel 100 100 --out dq.json
+    python -B roman.py detector saturation exp_uncal.asdf --mask-ref mask.asdf --sat-ref saturation.asdf --pixel 104 104 --pixel 106 104 --grow 2 --backup 0 --save-steps dq_init saturation --pdf curves.pdf --out sat
+    python -B roman.py detector calibrate exp_uncal.asdf --cache "$CRDS_PATH" --context "$CRDS_CONTEXT" --save-steps dq_init saturation rampfit --out core
+    python -B roman.py detector calibrate exp_uncal.asdf --cache "$CRDS_PATH" --context "$CRDS_CONTEXT" --full --abs-refcat stars.ecsv --out full
+    python -B roman.py detector compare exp_cal.asdf core/local_cal.asdf --pixel 100 100 --sky 10 20 --out comparison.json
+    python -B -m unittest -v test_detector_phase1
+
+--l2 accepts an explicit file or a directory with exactly one matching *_cal.asdf. Check detector, optical element, imaging type and start time. Only 4096 to 4088 full frames use the four-pixel trim. Zero-based x,y; arrays use [y,x]. --sky uses L2 inverse WCS. Report stored planes, pattern count and nresultants independently. Read numbers times frame_time give relative seconds; first flagged group's read span is not a physical onset interval. HOLD suppresses invalid timing. Ramp thresholds are diagnostics on stored values only. DQ2 lacks a primary flag dictionary; retain unknown bits.
+
+Saturation uses official do_dqinit then flag_saturation. Alternatively use --l2 with --cache for recorded local references. Each radius starts with identical initialized DQ arrays. Compare zero and the installed default plus requested radii at the same backup. Full frames may need several GB RAM and disk; check capacity first. audit.json records raw and corrected samples, effective settings and per-plane counts. NPY files store initial and output flags, direct threshold tests excluding NO_SAT_CHECK, first SAT index (-1 absent), unsaturated and strict valid counts (finite, all three DQ words zero), signed changes from grow_0 and per-plane masks. In grow_0, indirect_sat_candidate means a new SAT without a direct crossing or initial SAT. Examine backup and read pattern. new_dnu_nonfloor records additional DNU excluding the floor. Neither proves physical onset; different stcal versions can use different flags. Inspect grow_sat_added and grow_dnu_added separately. No ramp-fit eligibility claim.
+
+Calibration defaults to core. Full requires a local absolute catalog compatible with stcal; never fall back to Gaia online. A pinned local pmap alone does not ensure a complete cache. Inspect actual cal_step, context, references and returned files, not requested settings. RETURNED does not mean every step completed. PARTIAL full runs exit nonzero. Compare uses exact stored values (paired NaNs equal), finite-only differences, declared units when present, photometry metadata and a 9x9 sky grid. Missing units are unknown, not inferred. WCS OK denotes finite sampling only.
+
+Offline tests use synthetic models; official test skips without RomanCal. Test the installed stcal version; group flags may differ. Small-array tests are not a full ExposurePipeline run. No Nexus acceptance, real L1 processing, archive/rerun equivalence or science validation.

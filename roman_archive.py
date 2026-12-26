@@ -10,9 +10,9 @@ import sys
 from urllib.parse import urlsplit, unquote
 
 if __package__:
-    from . import coord
+    from . import roman_coord as coord
 else:
-    import coord
+    import roman_coord as coord
 
 API = 'https://mast.stsci.edu/search/roman/api/v0.1/get_product_dl_info'
 CHUNK = 1024 * 1024
@@ -346,13 +346,28 @@ def product_url(session, f):
     with session.get(API, params={'product_name': f['uri']}, timeout=(8, 30), allow_redirects=False) as r:
         require(r.status_code == 200 and 'json' in r.headers.get('Content-Type', '').lower(), 'MAST resolution failed')
         url = r.json()['url']
-    p = urlsplit(url)
+    require(isinstance(url, str) and url.startswith('https://') and '#' not in url
+            and not re.search(r'[\x00-\x20\x7f]', url), 'Invalid storage transport')
+    try:
+        p = urlsplit(url)
+    except ValueError:
+        raise Invalid('Malformed storage origin') from None
+    l1 = 'roman-hlpp-arch-stor-l1-ops.s3.us-east-1.amazonaws.com'
+    dedicated = p.netloc in (l1, l1 + ':443')
+    require(dedicated or re.fullmatch(r'stpubdata\.s3(?:[.-]us-east-1)?\.amazonaws\.com(?::443)?', p.netloc),
+            'Unrecognized storage host or port')
     parts = unquote(p.path).split('/')
-    require(url.startswith('https://') and not p.fragment and
-            re.fullmatch(r'stpubdata\.s3(?:[.-]us-east-1)?\.amazonaws\.com(?::443)?', p.netloc) and
-            parts[:3] == ['', 'roman', 'public'] and parts[-1] == f['name'] and
-            all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+-]*', x) for x in parts[3:]),
-            'Unexpected storage origin or product')
+    require(parts[-1] == f['name'], 'Resolved filename differs from manifest')
+    require(not re.search(r'%2f|%5c', p.path, re.I) and parts[0] == '' and
+            all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+-]*', x) for x in parts[1:]), 'Unsafe storage path')
+    if dedicated:
+        require(f.get('level') == '1' and f.get('access') == 'PUBLIC' and f.get('kind') == 'uncal'
+                and f['uri'] == coord.PREFIX + f['name'] and
+                re.fullmatch(r'r[0-9]+_[0-9]+_wfi[0-9]{2}_[a-z0-9]+_uncal[.]asdf', f['name']),
+                'Dedicated storage requires a public Roman L1 uncal product')
+        require(len(parts) == 3 and len(parts[1]) <= 255, 'Unexpected L1 directory layout')
+    else:
+        require(parts[:3] == ['', 'roman', 'public'] and len(parts) >= 4, 'Unexpected public directory layout')
     return url
 
 
@@ -438,6 +453,7 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     p.add_argument('--out', type=Path, default=Path('data'))
     p.add_argument('--all', action='store_true', help='Confirm transfer of every listed product')
     mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--check-origin', action='store_true', help='Resolve selected manifest IDs online without requesting file bytes or showing URLs')
     mode.add_argument('--plan', action='store_true', help='Preview only (default)')
     mode.add_argument('--download', action='store_true', help='Transfer selected manifest entries')
     for key in ('pid', 'visit', 'detector', 'parent'):
@@ -453,6 +469,8 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     p.add_argument('--matches', type=Path, help='All nearby pairs CSV')
     p.add_argument('--radius', type=float, default=1., help='Match radius in arcsec')
     a = p.parse_args(argv)
+    if a.check_origin and (not a.manifest or not a.ids or a.batch):
+        p.error('--check-origin requires --manifest and --ids')
     if a.batch:
         if any((a.download,a.manifest,a.save,a.position,a.targets,a.filters,a.level,a.kind,a.ids,a.all,a.timeline,
                 a.catalog,a.matches,a.pid,a.visit,a.detector,a.parent,a.start is not None,a.end is not None,a.overview,a.footprints)):
@@ -510,6 +528,13 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
         print(f'Selected {len(jobs)}/{len(m["files"])} | known size {total} B | unknown {unknown} | '
               f'cached {ready} | verified {received} B | known remaining {total-received} B | errors {errors}')
         require(not errors, 'Resolve local cache errors before transfer')
+        if a.check_origin:
+            require(jobs, 'No matching files')
+            with coord.public_session() as session:
+                for f, _ in jobs:
+                    print('Checking ID', f['id'])
+                    checked = urlsplit(product_url(session, f))
+                    print('Accepted HTTPS origin:', checked.hostname, 'filename matches; no file requested')
         if a.download and pending:
             with coord.public_session() as session:
                 for f, path in pending:

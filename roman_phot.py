@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-import coord
+import roman_coord as coord
 
 
 def arguments():

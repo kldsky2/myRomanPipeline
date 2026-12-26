@@ -9,7 +9,7 @@ from astropy.modeling import fitting, models
 from astropy.nddata import Cutout2D
 from astropy.stats import sigma_clipped_stats
 from photutils.morphology import data_properties
-import coord
+import roman_coord as coord
 from roman_difference import read_image, pixel
 
 

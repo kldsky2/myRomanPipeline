@@ -68,7 +68,7 @@ class Offline(unittest.TestCase):
 
     def test_archive_inventory(self):
         import roman_archive as archive
-        import coord
+        import roman_coord as coord
         files=[]
         for level,kind in [('2','cal'),('4','cat'),('4','segm')]:
             name='rtest_'+kind+'.asdf'
@@ -155,7 +155,7 @@ class Offline(unittest.TestCase):
         self.assertIsNone(row['ap_sigma'])
 
     def test_unicode_minus(self):
-        import coord
+        import roman_coord as coord
         dec = '\u221227.542513'
         self.assertEqual(coord.coordinate_float(dec), -27.542513)
         self.assertEqual(coord.coordinate_float('-27.542513'), -27.542513)
@@ -171,7 +171,7 @@ class Offline(unittest.TestCase):
         self.assertIn('Invalid ICRS', msg)
 
     def test_coordinates(self):
-        import coord
+        import roman_coord as coord
         self.assertTrue(coord.inside((0.,0.), 'POLYGON ICRS 359 -1 1 -1 1 1 359 1'))
         self.assertFalse(coord.inside((10.,0.), 'CIRCLE ICRS 0 0 1'))
         self.assertNotEqual(coord.output(1,2,'l2'),coord.output(1,2.1,'l2'))

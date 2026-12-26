@@ -215,3 +215,14 @@ python "$R" mosaic 177.00003001549 -62.20691022592 --local "$DATA" --filters F15
 Keep the same coordinates, scale, inputs, L3 settings and romancal version. Resume accepts the current script or the explicitly checked versions cbaa670, 19ae9ec, 60893fa, c6b8bb2 and 6b823cf. It rebuilds the grid, reuses validated band FITS and runs missing bands and requested comparisons. It may access MAST. The original config.json stays intact; resume.json records the new invocation settings. For metadata review only, pass `--script /path/to/original/wfi_stage1.py` to `review`. Do not edit the recorded hash. The review checks metadata, not photometric accuracy.
 
 For individual arguments, run `python "$R" STAGE --help` with `l2`, `preview`, `core`, `mosaic` or `review` in place of `STAGE`.
+
+## Integrated archive, detector and simulation tools
+
+Run `python roman.py detector -h` and `python roman.py planning -h` from the installation directory, or use an absolute path to roman.py from your working directory. See [DETECTOR.md](DETECTOR.md) and [SIMULATION.md](SIMULATION.md) for the complete offline examples. New simulator commands: `planning check`, `planning simulate`, `planning review`, `planning recovery`. Review and recovery reuse a saved simulation. New detector modes: `dq`, `compare`, `saturation`. `calibrate` still defaults to core; request `--full --abs-refcat LOCAL_FILE` for source extraction and local absolute alignment. Do not infer alignment from equal pixel arrays.
+
+```sh
+python roman.py archive --manifest archive.json --ids 24 --plan
+python roman.py archive --manifest archive.json --ids 24 --check-origin
+```
+
+IDs above are examples, not persistent archive identifiers. `--check-origin` requests resolver metadata online only for explicit frozen IDs; it does not fetch product bytes or print signed URLs. A CAOM metadata timeout is retried once, independently of WFI. Preserve gaps. L1 accepts the dedicated Roman HTTPS endpoint only for matching public uncal objects. `--download` remains a separate explicit operation. Install the whole tree: `coord.py` has been renamed to `roman_coord.py` to prevent shadowing GalSim's external coord package. Never overlay this version onto an older directory containing coord.py.

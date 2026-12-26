@@ -1,7 +1,7 @@
 """Offline metadata verification for a coordinate-selected WFI mosaic."""
 import argparse, csv, hashlib, json, math
 from pathlib import Path
-import coord
+import roman_coord as coord
 
 
 def check(root, ra, dec, script=None):
@@ -57,7 +57,7 @@ if __name__=='__main__':
   python review_mosaic.py 177.00003001549 -62.20691022592 --out ./review --script ./saved/wfi_stage1.py
 Use the original script if the current file has changed, even for a help-only edit.
 A successful check does not establish usable target photometry.""")
-    from coord import coordinate_float
+    from roman_coord import coordinate_float
     p.add_argument('ra',type=coordinate_float,help='ICRS right ascension in decimal degrees'); p.add_argument('dec',type=coordinate_float,help='ICRS declination in decimal degrees')
     p.add_argument('--out',type=Path,help='Existing mosaic or unpacked review directory')
     p.add_argument('--script',type=Path,help='Exact producing Python file')

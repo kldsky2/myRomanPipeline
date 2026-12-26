@@ -168,7 +168,7 @@ Restart:
 Examples:
   python wfi_mosaic.py 177.00003001549 -62.20691022592 --filters F158 --out preview_auto
   python wfi_mosaic.py 177.00003001549 -62.20691022592 --filters F158 --local ./L2 --out preview_local""")
-    from coord import coordinate_float
+    from roman_coord import coordinate_float
     p.add_argument('ra',type=coordinate_float,help='ICRS right ascension in decimal degrees (0 <= RA < 360).')
     p.add_argument('dec',type=coordinate_float,help='ICRS declination in decimal degrees (-90 to +90 inclusive).')
     p.add_argument('--filters',nargs='+',type=str.upper,help='Select one or more imaging filters, e.g. F158 F184 (default: all matching bands).')
@@ -180,7 +180,7 @@ Examples:
     ra,dec=o.ra,o.dec
     if not (0<=ra<360 and -90<=dec<=90):p.error('Invalid ICRS coordinates')
     if not .18<=o.scale<=3:p.error('Use 0.18 to 3 arcsec/pixel for overview')
-    import coord
+    import roman_coord as coord
     files=coord.resolve(ra,dec,local=o.local,filters=o.filters,level=2)
     if not files:p.error('No WFI L2 coverage at these coordinates and filters')
     try:recipes({coord.band(f,2) for f in files},o.rgb,o.rgb_mode)

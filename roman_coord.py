@@ -51,6 +51,17 @@ def inside(pos, region):
     return hit
 
 def get(s, url, **kw):
+    import requests
+    try:
+        return _get_once(s, url, **kw)
+    except requests.Timeout:
+        if url != CAOM:
+            raise
+        s.audit[-1]['retry_reason'] = 'CAOM timeout'
+        return _get_once(s, url, **kw)
+
+
+def _get_once(s, url, **kw):
     log=dict(utc=datetime.now(timezone.utc).isoformat(),url=url,query=kw)
     s.audit.append(log)
     with s.request('POST' if 'json' in kw else 'GET',url,allow_redirects=False,timeout=(8,45),**kw) as r:

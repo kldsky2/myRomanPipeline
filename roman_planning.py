@@ -126,25 +126,26 @@ def add_l2(o):
 
 
 def simulate(o):
-    from romanisim import ris_make_utils as ris,image
-    from romanisim.models import wcs
-    import galsim
-    if not 1<=o.sca<=18 or o.seed<=0 or o.ma<=0:raise ValueError('Invalid detector, seed or MA table')
-    cat=Table.read(o.catalog,format='ascii.ecsv')
-    metadata=ris.set_metadata(date=Time(o.date).isot,bandpass=o.band.upper(),sca=o.sca,ma_table_number=o.ma,usecrds=True)
-    wcs.fill_in_parameters(metadata,SkyCoord(o.ra,o.dec,unit='deg'),boresight=False,pa_aper=0.)
-    model,extras=image.simulate(metadata,cat,usecrds=True,psftype='stpsf',level=o.level,persistence=None,rng=galsim.UniformDeviate(o.seed))
-    if extras.get('simcatobj') is not None:Table(extras['simcatobj']).write(o.out/'truth.ecsv')
-    path=o.out/'simulation.asdf';model.save(str(path))
-    if not path.is_file() or not path.stat().st_size:raise ValueError('Missing simulation product')
-    return dict(level=o.level,objects=len(cat),seed=o.seed,meaning='RomanISim simulation, not an observation')
+    from ris_phase1 import run
+    return run(o)
+
+
+def check(o):
+    from ris_phase1 import run
+    return run(o, preflight=True)
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);subs=p.add_subparsers(dest='task',required=True)
-    for fn in [visibility,background,etc,grid,simulate,add_l2]:
+    from simulation_review import register
+    register(subs)
+    for fn in [visibility,background,etc,grid,simulate,check,add_l2]:
+        if fn in (simulate,check):
+            from ris_phase1 import add_parser
+            add_parser(subs,fn)
+            continue
         a=subs.add_parser(fn.__name__,allow_abbrev=False);a.set_defaults(fn=fn);a.add_argument('--out',type=Path,required=True)
-        if fn in (visibility,background,simulate):
+        if fn in (visibility,background):
             a.add_argument('ra',type=float);a.add_argument('dec',type=float)
         if fn in (visibility,background):a.add_argument('--module',required=True,type=Path,help='Trusted official Python file. Runs its code.')
         if fn==visibility:
@@ -161,10 +162,19 @@ def main():
             a.add_argument('image',type=Path);a.add_argument('--catalog',required=True,type=Path)
             a.add_argument('--seed',type=int,required=True);a.add_argument('--gain',type=float,required=True)
             a.add_argument('--psftype',choices=['epsf','galsim','stpsf'],default='epsf')
-        if fn==simulate:
-            for k,t in [('band',str),('catalog',Path),('date',str),('ma',int),('sca',int),('seed',int)]:a.add_argument('--'+k,type=t,required=True)
-            a.add_argument('--level',type=int,choices=[1,2],default=2)
     o=p.parse_args();iers.conf.auto_download=False
+    if o.fn in (simulate,check):
+        result=o.fn(o)
+        print(json.dumps(result,indent=2,allow_nan=False,default=str))
+        if result['status']!='PASS':sys.exit('HOLD: inspect the report; do not overwrite products')
+        return
+    if o.task in ('review','recovery'):
+        from roman_detector import offline
+        offline()
+        o.out.mkdir(parents=True,exist_ok=False)
+        result=o.fn(o)
+        if result['status']=='HOLD':sys.exit('HOLD: inspect core quality and flags.ecsv')
+        return
     if hasattr(o,'ra') and not(0<=o.ra<360 and -90<=o.dec<=90):p.error('Invalid ICRS degrees')
     if getattr(o,'mag',None) is not None and not math.isfinite(o.mag):p.error('Magnitude must be finite')
     for key in ('grid','image','catalog','config','module'):

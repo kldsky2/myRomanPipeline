@@ -152,7 +152,7 @@ Examples (replace ./input with your L2 directory):
 """
     p = argparse.ArgumentParser(description=description, allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=examples)
-    from coord import coordinate_float
+    from roman_coord import coordinate_float
     legacy = stage == 'l2'
     for key in ('ra', 'dec'):
         p.add_argument(key, type=coordinate_float, nargs='?' if legacy else None, help='ICRS right ascension in degrees [0, 360)' if key == 'ra' else 'ICRS declination in degrees [-90, 90]')
@@ -178,7 +178,7 @@ Examples (replace ./input with your L2 directory):
     if old and a.local and not any(Path(s).is_dir() for s in a.local):
         inputs = [str(Path(s).absolute()) for s in a.local]
     if inputs is None:
-        import coord
+        import roman_coord as coord
         from contextlib import redirect_stdout
         try:
             # Keep resolver progress separate from the machine-readable list.
@@ -206,7 +206,7 @@ Examples (replace ./input with your L2 directory):
             print(band, path)
         p.exit()
     if a.out is None:
-        import coord
+        import roman_coord as coord
         a.out = coord.output(a.ra, a.dec, stage)
     return a, selected
 

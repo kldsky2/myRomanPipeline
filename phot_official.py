@@ -5,7 +5,7 @@ import tempfile
 import numpy as np
 import pandas as pd
 from astropy.coordinates import SkyCoord
-import coord
+import roman_coord as coord
 
 COLUMNS = 'label ra dec psf_flux psf_flux_err psf_flags warning_flags image_flags image_flags2'.split()
 

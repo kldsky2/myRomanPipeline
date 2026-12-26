@@ -19,7 +19,7 @@ def offline():
 
 def packages():
     result = {}
-    for key in ('numpy', 'asdf', 'roman_datamodels', 'astropy', 'photutils', 'crds', 'romancal', 'stpsf'):
+    for key in ('numpy', 'asdf', 'roman_datamodels', 'astropy', 'photutils', 'crds', 'romancal', 'stcal', 'stpipe', 'stpsf'):
         try:
             result[key] = version(key)
         except PackageNotFoundError:
@@ -54,13 +54,15 @@ def stats(a):
     return out
 
 
-def flags(a):
+def flags(a,key='dq'):
+    from detector_diagnostics import decode
     import numpy as np
     a = np.asarray(a)
     if a.dtype.kind != 'u':
         raise ValueError('DQ must be unsigned integer')
     union = int(np.bitwise_or.reduce(a.ravel(), initial=0))
-    return {'nonzero': np.count_nonzero(a), 'bit_counts': {str(1 << i): np.count_nonzero(a & (1 << i)) for i in range(union.bit_length()) if union & (1 << i)}}
+    counts = {str(1 << i): np.count_nonzero(a & (1 << i)) for i in range(union.bit_length()) if union & (1 << i)}
+    return dict(nonzero=np.count_nonzero(a),bit_counts=counts,bit_names={k:decode(int(k),key)[0] for k in counts})
 
 
 def ramp(tree, xy, threshold=None):
@@ -72,12 +74,12 @@ def ramp(tree, xy, threshold=None):
         raise ValueError('Invalid ramp or pixel')
     result = dict(shape=list(d.shape), pixel=xy, planes=[], dq={}, first_saturation={})
     masks = {}
-    for k in ('groupdq', 'resultantdq', 'pixeldq', 'dq', 'dq2'):
+    for k in ('groupdq', 'resultantdq', 'pixeldq', 'pixeldq2', 'dq', 'dq2'):
         if tree.get(k) is None:
             continue
         a = tree[k]
         if a.shape == (h, w):
-            result['dq'][k] = dict(flags(a), pixel=int(a[y, x]))
+            result['dq'][k] = dict(flags(a,k), pixel=int(a[y, x]))
         elif a.shape == d.shape:
             masks[k] = a
         else:
@@ -94,7 +96,7 @@ def ramp(tree, xy, threshold=None):
         value = float(plane[y, x])
         row = dict(index=i, value=value if np.isfinite(value) else None, stats=stats(plane), dq={}, saturation={})
         for k, a in masks.items():
-            row['dq'][k] = dict(flags(a[i]), pixel=int(a[i, y, x]))
+            row['dq'][k] = dict(flags(a[i],k), pixel=int(a[i, y, x]))
         for k in sources:
             sat = (plane >= threshold) if k == 'threshold' else (np.asarray(masks[k][i]) & 2) != 0
             row['saturation'][k] = dict(count=np.count_nonzero(sat), first=np.count_nonzero(sat & ~seen[k]))
@@ -117,7 +119,7 @@ def inventory(meta, cache=None, context=None):
         if root and base not in ('', '.', '..', 'A', 'N/A', 'None'):
             for folder in (root/kind/'roman', root/kind):
                 path = folder/base
-                if path.is_file():
+                if path.is_file() and path.stat().st_size:
                     item.update(local=str(path), bytes=path.stat().st_size)
                     break
         return item
@@ -136,7 +138,7 @@ def reference(tree):
         if hasattr(a, 'dtype') and a.dtype.kind in 'uifc' and a.ndim:
             result[k] = [stats(p) for p in a] if a.ndim > 2 else stats(a)
             if 'dq' in k.lower() or k == 'mask':
-                result[k+'_flags'] = flags(a)
+                result[k+'_flags'] = flags(a,k)
     if not result:
         raise ValueError('No top-level numeric reference arrays')
     return result
@@ -148,25 +150,8 @@ def calibrate(path, args):
     if not inventory({}, args.cache, args.context)['mapping']['local']:
         raise ValueError('Local pmap missing')
     os.environ.update(CRDS_PATH=str(Path(args.cache).resolve()), CRDS_CONTEXT=args.context)
-    import roman_datamodels as rdm
-    from romancal.pipeline import ExposurePipeline
-    dest = Path(args.out).resolve()
-    with rdm.open(str(path)) as model:
-        if type(model).__name__ != 'ScienceRawModel' or model.meta.exposure.type != 'WFI_IMAGE':
-            raise ValueError('Need WFI imaging ScienceRawModel')
-        dest.mkdir()
-        os.chdir(dest)
-        res = ExposurePipeline.call(model, output_dir=str(dest), save_results=False,
-                                    steps={'source_catalog': {'skip': True}, 'tweakreg': {'skip': True}})
-        image = res[0] if isinstance(res, (tuple, list)) else res
-        if type(image).__name__ != 'ImageModel' or image.meta.cal_step.ramp_fit != 'COMPLETE':
-            raise ValueError('No ramp-fitted image')
-        image.save(str(dest/'local_cal.asdf'))
-    with rdm.open(str(dest/'local_cal.asdf')) as check:
-        audit = inventory(check.meta, os.environ['CRDS_PATH'], args.context)
-        if audit['context'] != args.context or check.data.ndim != 2:
-            raise ValueError('Output context or shape mismatch')
-        report(dest/'audit.json', dict(input=str(path), fixture=args.fixture, shape=list(check.data.shape), audit=audit))
+    from detector_official import pipeline
+    return pipeline(path,args,inventory,report,local)
 
 
 def plots(tree,info,dest):
@@ -181,12 +166,17 @@ def plots(tree,info,dest):
         if 'ramp' in info:
             rows=info['ramp']['planes'];x,y=info['ramp']['pixel']
             fig=Figure(figsize=(7,5),layout='constrained');a,b=fig.subplots(2,1,sharex=True)
-            a.plot([r['value'] for r in rows],'ko-');a.set(title=f'Pixel ({x}, {y})',ylabel='Signal (native units)')
+            groups=info['ramp']['timing']['groups']
+            axis=[g['mean_s'] for g in groups] if groups else range(len(rows))
+            for s in info['ramp']['samples']:
+                a.plot(axis,s['values'],'o-',label=str(s['pixel']))
+                if s.get('threshold') is not None:a.axhline(s['threshold'],ls=':',color=a.lines[-1].get_color())
+            a.legend();a.set(title='Stored ramp',ylabel='Signal (native units)')
             for key in info['ramp']['saturation_sources']:
-                b.step(range(len(rows)),[r['saturation'][key]['first'] for r in rows],label=key)
+                b.step(axis,[r['saturation'][key]['first'] for r in rows],label=key)
             if b.lines:b.legend()
             else:b.text(.5,.5,'No saturation information',ha='center',transform=b.transAxes)
-            b.set(xlabel='Resultant index',ylabel='First crossings (pixels)');pdf.savefig(fig);pages+=1
+            b.set(xlabel='Mean read time (s)' if groups else 'Resultant index',ylabel='First crossings (pixels)');pdf.savefig(fig);pages+=1
         for name,data in tree.items():
             if not hasattr(data,'dtype') or data.dtype.kind not in 'iuf' or len(data.shape)<2:continue
             idx=(0,)*(len(data.shape)-2)
@@ -202,24 +192,53 @@ def plots(tree,info,dest):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('mode', choices=['ramp', 'reference', 'audit', 'calibrate'])
+    p = argparse.ArgumentParser(description=__doc__,allow_abbrev=False,formatter_class=argparse.RawDescriptionHelpFormatter,epilog='''Examples (python roman.py detector ...):
+  ramp raw.asdf --pixel 10 12 --pixel 12 12 --out ramp.json
+  saturation raw.asdf --mask-ref mask.asdf --sat-ref sat.asdf --grow 2 --out runs
+  calibrate raw.asdf --cache cache --context roman_0104.pmap --full --abs-refcat stars.ecsv --out run
+  compare archive.asdf run/local_cal.asdf --sky 10 20 --out diff.json''')
+    p.add_argument('mode', choices=['ramp', 'reference', 'audit', 'calibrate','saturation','compare','dq'])
     p.add_argument('input', help='Local Roman ASDF or engineering NPZ')
+    p.add_argument('rerun',nargs='?',help='Second local L2 ASDF for compare')
     p.add_argument('--fixture', action='store_true', help='Label synthetic ASDF input as engineering only')
-    p.add_argument('--out', required=True, help='New JSON file or new calibration directory')
+    p.add_argument('--out', required=True, help='New directory for saturation/calibrate, new JSON otherwise')
     p.add_argument('--pdf',help='Optional array maps, histograms and ramp PDF')
-    p.add_argument('--pixel', nargs=2, type=int, default=[0, 0], metavar=('X', 'Y'))
+    p.add_argument('--pixel', nargs=2, type=int, action='append', metavar=('X', 'Y'),help='Repeatable zero-based input pixel')
+    p.add_argument('--l2',help='Matched local L2 file or directory to search by exposure basename')
+    p.add_argument('--l2-pixel',nargs=2,type=int,action='append',help='Full-frame L2 x y to map to L1')
+    p.add_argument('--sky',nargs=2,type=float,metavar=('RA','DEC'),help='ICRS degrees via L2 WCS')
+    p.add_argument('--mask-ref',help='Local MaskRefModel for saturation')
+    p.add_argument('--grow','--n-pix-grow-sat',type=int,action='append',help='Official growth radius; saturation always includes zero and default')
+    p.add_argument('--backup',type=int,help='Official backward flagging count')
+    p.add_argument('--full',action='store_true',help='Enable source_catalog and tweakreg; local absolute catalog required')
+    p.add_argument('--abs-refcat',help='Local absolute reference catalog; no online fallback')
+    p.add_argument('--save-steps',nargs='+',choices='dq_init saturation refpix dark_decay wfi18_transient linearity rampfit dark_current assign_wcs photom flatfield'.split(),help='Save named intermediate products')
     thresholds = p.add_mutually_exclusive_group()
     thresholds.add_argument('--threshold', type=float, help='Diagnostic threshold in ramp units')
     thresholds.add_argument('--sat-ref', help='Aligned local saturation ASDF or engineering NPZ, same units')
     p.add_argument('--cache', help='Local CRDS root')
     p.add_argument('--context', help='Pinned Roman pmap name')
     a = p.parse_args(argv)
-    if a.pdf and (a.mode=='calibrate' or Path(a.pdf).resolve()==Path(a.out).resolve() or Path(a.out).exists()):p.error('Use new distinct outputs outside calibration mode')
-    if a.mode != 'ramp' and (a.threshold is not None or a.sat_ref):
-        p.error('Thresholds require ramp mode')
+    if Path(a.out).exists() or Path(a.out).is_symlink():p.error('Use a new output')
+    if a.pdf and (a.mode in ('calibrate','compare') or Path(a.pdf).exists() or Path(a.pdf).is_symlink() or Path(a.pdf).resolve()==Path(a.out).resolve()):p.error('Use a distinct new PDF in inspection or saturation mode')
+    if (a.mode=='compare')!=bool(a.rerun):p.error('Only compare requires a second input')
+    if (a.threshold is not None and a.mode!='ramp') or (a.sat_ref and a.mode not in ('ramp','saturation')):p.error('Invalid threshold mode')
+    if a.mask_ref and a.mode!='saturation':p.error('--mask-ref requires saturation')
+    if (a.full or a.abs_refcat) and a.mode!='calibrate' or a.abs_refcat and not a.full:p.error('Use calibrate --full --abs-refcat FILE')
+    if a.l2 and a.mode not in ('ramp','saturation','calibrate'):p.error('Invalid --l2 mode')
+    if (a.l2_pixel or a.sky and a.mode!='compare') and not a.l2:p.error('Supply --l2')
+    if a.sky and not (0<=a.sky[0]<360 and -90<=a.sky[1]<=90):p.error('Invalid ICRS degrees')
+    if (a.save_steps or a.grow or a.backup is not None) and a.mode not in ('saturation','calibrate'):p.error('Official modes only')
+    if min((a.grow or [0])+[a.backup or 0])<0 or a.mode=='calibrate' and len(a.grow or [])>1:p.error('Use nonnegative parameters and one calibration grow value')
+    if a.mode=='saturation' and set(a.save_steps or [])-{'dq_init','saturation'}:p.error('Only dq_init and saturation available')
     offline()
     path = local(a.input)
+    from detector_diagnostics import details,paired,compare,decode
+    if a.mode=='saturation':
+        from detector_official import saturation
+        return saturation(path,a,inventory,report,local)
+    if a.mode=='compare':
+        return report(a.out,dict(mode=a.mode,fixture=a.fixture,**compare(path,local(a.rerun),a.pixel or [],a.sky,inventory,a.cache)))
     if a.mode == 'calibrate':
         return calibrate(path, a)
     import numpy as np
@@ -235,6 +254,8 @@ def main(argv=None):
         info = dict(input=str(path), mode=a.mode, fixture=fixture or a.fixture, model=str(meta.get('model_type')),
                     audit=inventory(meta, a.cache, a.context))
         if a.mode == 'ramp':
+            if a.l2:info['pair']=paired(t,a,inventory)
+            pixels=a.pixel or [[0,0]]
             threshold = a.threshold
             if a.sat_ref:
                 ref = local(a.sat_ref)
@@ -252,7 +273,17 @@ def main(argv=None):
                     if 'dq' in rt and np.any(np.asarray(rt['dq']) != 0):
                         p.error('Reference DQ nonzero; use official saturation processing')
                 info['saturation_reference'] = str(ref)
-            info.update(ramp=ramp(t, a.pixel, threshold), threshold=a.threshold)
+            info.update(ramp=ramp(t, pixels[0], threshold), threshold=a.threshold)
+            info['ramp'].update(details(t,pixels,threshold))
+        if a.mode=='dq':
+            info['dq']={}
+            for k in ('dq','dq2','pixeldq','pixeldq2','groupdq','resultantdq','mask'):
+                if k not in t:continue
+                arr=t[k]; entry=info['dq'][k]=dict(flags(arr,k),pixels=[])
+                for x,y in a.pixel or []:
+                    if not (0<=x<arr.shape[-1] and 0<=y<arr.shape[-2]):raise ValueError('Pixel outside DQ')
+                    entry['pixels'].append(dict(pixel=[x,y],values=[dict(value=int(v),names=decode(v,k)) for v in np.atleast_1d(arr[...,y,x])]))
+            if not info['dq']:raise ValueError('No DQ arrays')
         if a.mode == 'reference':
             with path.open('rb') as fp:
                 info.update(arrays=reference(t), sha256=hashlib.file_digest(fp, 'sha256').hexdigest())

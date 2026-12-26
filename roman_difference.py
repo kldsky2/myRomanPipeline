@@ -12,7 +12,7 @@ from astropy.wcs import WCS, WCSCOMPARE_ANCILLARY
 from photutils.aperture import CircularAperture
 from scipy.ndimage import shift
 from scipy.signal import fftconvolve
-import coord
+import roman_coord as coord
 
 
 def read_image(path):
