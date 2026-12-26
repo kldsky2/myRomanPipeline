@@ -216,6 +216,10 @@ Keep the same coordinates, scale, inputs, L3 settings and romancal version. Resu
 
 For individual arguments, run `python "$R" STAGE --help` with `l2`, `preview`, `core`, `mosaic` or `review` in place of `STAGE`.
 
+## Gaia and absolute registration
+
+See [GAIA.md](GAIA.md) for version probes, offline cache replay, Gaia-mode calibration and held-out comparisons. `python roman.py gaia versions --online` checks ESA table metadata only. Use `python roman.py gaia -h` for available commands.
+
 ## Integrated archive, detector and simulation tools
 
 Run `python roman.py detector -h` and `python roman.py planning -h` from the installation directory, or use an absolute path to roman.py from your working directory. See [DETECTOR.md](DETECTOR.md) and [SIMULATION.md](SIMULATION.md) for the complete offline examples. New simulator commands: `planning check`, `planning simulate`, `planning review`, `planning recovery`. Review and recovery reuse a saved simulation. New detector modes: `dq`, `compare`, `saturation`. `calibrate` still defaults to core; request `--full --abs-refcat LOCAL_FILE` for source extraction and local absolute alignment. Do not infer alignment from equal pixel arrays.

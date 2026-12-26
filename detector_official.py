@@ -168,11 +168,10 @@ def config(args,local):
 
 
 def pipeline(path,args,inventory,report,local):
-    steps = config(args,local)
     import roman_datamodels as rdm
     from romancal.pipeline import ExposurePipeline
     dest = Path(args.out).absolute()
-    log = dict(input=str(path),fixture=args.fixture,profile='full' if args.full else 'core',requested=steps,offline=True)
+    log = dict(input=str(path),fixture=args.fixture,profile='full' if args.full else 'core',requested={},offline=True)
     here = Path.cwd()
     with rdm.open(str(path)) as m:
         if type(m).__name__!='ScienceRawModel' or m.meta.exposure.type!='WFI_IMAGE':
@@ -185,13 +184,34 @@ def pipeline(path,args,inventory,report,local):
             for k,v in audit['references'].items():
                 if k in ('mask','saturation','linearity','dark','gain','readnoise','distortion','photom','flat') and v['recorded'].endswith('.asdf') and not v['local']:
                     raise ValueError('Missing cached '+k)
-        dest.mkdir()
+        if args.full:
+            from roman_gaia import prepare, check_reference, fit_info, digest
+            if args.gaia_release:
+                dest.mkdir()
+                gaia = prepare(log['pair']['path'],args.gaia_cache,args.gaia_release,dest/'gaia',
+                               pin=args.gaia_pin,clean=args.gaia_clean,max_ruwe=args.gaia_max_ruwe,
+                               holdout=.2 if args.gaia_holdout is None else args.gaia_holdout)
+                if gaia['status']!='READY':
+                    raise ValueError('Too few Gaia stars; inspect gaia/gaia.json')
+                log['gaia'] = gaia
+                args.abs_refcat = dest/'gaia'/'reference.ecsv'
+            log['reference'] = check_reference(args.abs_refcat)
+            if log['reference']['epoch_utc']:
+                from astropy.time import Time
+                if abs((Time(log['reference']['epoch_utc'])-m.meta.exposure.start_time).sec) > 1:
+                    raise ValueError('Reference and exposure epochs differ')
+        steps = config(args,local)
+        log['requested'] = steps
+        if not args.gaia_release:
+            dest.mkdir()
         try:
             os.chdir(dest)
             res = ExposurePipeline.call(m,output_dir=str(dest),save_results=False,steps=steps)
             image,*extra = res if isinstance(res,(tuple,list)) else [res]
             if type(image).__name__!='ImageModel':
                 raise ValueError('Expected ImageModel')
+            if args.full:
+                log['fit'] = fit_info(image)
             log['returned_steps'] = dict(image.meta.cal_step.items())
             if image.meta.cal_step.ramp_fit!='COMPLETE':
                 raise ValueError('Ramp fitting not complete')
@@ -205,6 +225,11 @@ def pipeline(path,args,inventory,report,local):
                 if audit['context']!=args.context or check.data.ndim!=2:
                     raise ValueError('Output context or shape mismatch')
                 log['status'] = 'RETURNED'
+                if args.full and (dest/'local_cat.parquet').is_file():
+                    log['catalog_sha256'] = digest(dest/'local_cat.parquet')
+                    log['image_sha256'] = digest(dest/'local_cal.asdf')
+                    if 'FAILED' in str(log['fit'].get('status','')).upper():
+                        log['status'] = 'PARTIAL'
                 if args.full and (any(audit['steps'].get(k)!='COMPLETE' for k in ('source_catalog','tweakreg')) or not (dest/'local_cat.parquet').is_file()):
                     log['status'] = 'PARTIAL'
         except BaseException as exc:

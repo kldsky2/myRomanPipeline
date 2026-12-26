@@ -211,6 +211,12 @@ def main(argv=None):
     p.add_argument('--grow','--n-pix-grow-sat',type=int,action='append',help='Official growth radius; saturation always includes zero and default')
     p.add_argument('--backup',type=int,help='Official backward flagging count')
     p.add_argument('--full',action='store_true',help='Enable source_catalog and tweakreg; local absolute catalog required')
+    p.add_argument('--gaia-release', choices=['dr3','dr4','latest'],help='Offline Gaia snapshot for --full; requires --l2 and --gaia-cache')
+    p.add_argument('--gaia-cache', type=Path)
+    p.add_argument('--gaia-pin', help='Exact cached Gaia SHA256')
+    p.add_argument('--gaia-clean',action='store_true')
+    p.add_argument('--gaia-max-ruwe',type=float)
+    p.add_argument('--gaia-holdout',type=float)
     p.add_argument('--abs-refcat',help='Local absolute reference catalog; no online fallback')
     p.add_argument('--save-steps',nargs='+',choices='dq_init saturation refpix dark_decay wfi18_transient linearity rampfit dark_current assign_wcs photom flatfield'.split(),help='Save named intermediate products')
     thresholds = p.add_mutually_exclusive_group()
@@ -219,6 +225,10 @@ def main(argv=None):
     p.add_argument('--cache', help='Local CRDS root')
     p.add_argument('--context', help='Pinned Roman pmap name')
     a = p.parse_args(argv)
+    if any([a.gaia_release,a.gaia_cache,a.gaia_pin is not None,a.gaia_clean,
+            a.gaia_max_ruwe is not None,a.gaia_holdout is not None]):
+        if not (a.full and a.mode=='calibrate' and a.gaia_cache and a.gaia_release and a.l2 and not a.abs_refcat):
+            p.error('Gaia requires calibrate --full --l2 FILE --gaia-release VERSION --gaia-cache DIR; omit --abs-refcat')
     if Path(a.out).exists() or Path(a.out).is_symlink():p.error('Use a new output')
     if a.pdf and (a.mode in ('calibrate','compare') or Path(a.pdf).exists() or Path(a.pdf).is_symlink() or Path(a.pdf).resolve()==Path(a.out).resolve()):p.error('Use a distinct new PDF in inspection or saturation mode')
     if (a.mode=='compare')!=bool(a.rerun):p.error('Only compare requires a second input')

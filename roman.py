@@ -9,7 +9,7 @@ TOOLS = dict(qa='phot_qa.py', archive='roman_archive.py', phot='roman_phot.py', 
              mosaic='wfi_stage1.py', review='review_mosaic.py', test='test_rwfi_offline.py')
 
 
-EXTENSIONS = 'catalog detector cutout psf forced inject viewer timing difference sed planning spectra shape'.split()
+EXTENSIONS = 'gaia catalog detector cutout psf forced inject viewer timing difference sed planning spectra shape'.split()
 TOOLS.update({name:'roman_'+name+'.py' for name in EXTENSIONS})
 
 
@@ -48,6 +48,7 @@ Stages:
   qa       Inspect cached PSF, residuals and flux ratios offline.
 
 Optional tools (use STAGE -h; different input schemas, see EXTENSIONS.md):
+  gaia       Versioned Gaia cones, epoch references, holdout tests and comparisons
   catalog    Local crossmatch or explicit PS1 query
   detector   Ramp, dq, saturation, compare, calibrate (core or full)
   cutout     Celestial FITS/ASDF crop to FITS, grid and ellipse
