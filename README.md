@@ -1,5 +1,7 @@
 # myRomanPipeline
 
+[Development roadmap and branch guide](ROADMAP.md) · [Requirements register](BACKLOG.csv)
+
 A research CLI for Roman WFI data. Keep the checkout together and run `roman.py` from the directory where you want to work. This project wraps official tools and provides separate diagnostics; it is not an official mission pipeline.
 
 ## One project, one entry point
