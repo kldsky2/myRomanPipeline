@@ -31,3 +31,12 @@ Optional: add `"competition":["C000001","C000002"]` using two real IDs from that
 4. Review calibration advisories and [official known issues](https://roman-docs.stsci.edu/roman-news-hub/known-issues/known-issues-for-wfi-exposure-level-data-products). No time-dependent flux correction is applied automatically. A matched catalog position need not be a PSF coordinate.
 
 Other workflows: [batch simulation diagnostics](BATCH.md) and [Gaia](GAIA.md). Offline stage commands run in separate processes. A reviewed recipe does not grant permission for downloads, environment changes or publication.
+## Official-first recipes (opt in; old recipes are unchanged)
+
+```json
+{"task":"counterpart","ra":100,"dec":-20,"radius":3,"filters":["F158"],"local":"L2","l4":"L4","out":"new_run","photometry":{"primary":"official","prefer_existing":true,"catalog_origin":"archive","secondary":"crowdscope","continue_on_secondary_failure":true}}
+```
+
+Use `local` to define the L2 exposure set. With existing catalogs only, omit `secondary` and optionally `local` (L4-only coverage cannot establish missing L2 exposures). Existing mode never automatically refits missing catalogs. For a deliberate RomanCal rerun, set `prefer_existing` false, supply `local` and remove `l4` and `catalog_origin`. CRDS references may be required. Specify `local_rerun` for locally generated catalogs; without a declaration the source is unspecified. Legacy `origin=archive` in input rows describes a read operation, not verified provenance.
+
+`primary/photometry.csv` retains PSF errors and flags. `workflow.json` tracks each branch. A failed auxiliary fit leaves primary data intact and returns PARTIAL (exit 2; false policy: FAILED, exit 1). The optional `comparison.csv` is a 0.10 arcsec centroid comparison, not a flux correction. No automatic counterpart assignment, saturation recovery or absolute calibration. Cache, competition and dual-coordinate QA remain in the legacy workflow.

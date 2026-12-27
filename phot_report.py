@@ -111,7 +111,7 @@ def curves(root,dest,cat,phot,manifest):
 
 
 def report(root,dest,s,limit,selection=None,interval=None):
-    method=s.get('method','dual');blind=method not in ('l4','official')
+    method=s.get('method','dual');blind=method not in ('l4','official','reference')
     cat=pd.read_csv(root/'catalog.csv',float_precision='round_trip');t=pd.read_csv(root/'photometry.csv')
     frames=pd.read_csv(root/'inputs.csv');bands=sorted(frames.band.unique())
     if blind:

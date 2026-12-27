@@ -26,14 +26,26 @@ def table(path):
 
 def recipe(path):
     cfg = read(path)
-    allowed = {'task','local','l4','cache','out','ra','dec','radius','filters','competition'}
+    allowed = {'task','local','l4','cache','out','ra','dec','radius','filters','competition','photometry','target'}
     if not isinstance(cfg,dict) or set(cfg)-allowed or cfg.get('task')!='counterpart':
         raise ValueError('Expected counterpart recipe; unknown fields are not allowed')
-    if ('local' in cfg)==('cache' in cfg):
-        raise ValueError('Supply either local L2 or cache (a previous dual run)')
-    base = path.resolve().parent
-    key = 'local' if 'local' in cfg else 'cache'
-    for name in (key,'l4','out'):
+    if 'photometry' in cfg:
+        p=cfg['photometry']
+        if not isinstance(p,dict) or set(p)-{'primary','secondary','prefer_existing','continue_on_secondary_failure','catalog_origin'} or p.get('primary')!='official' or p.get('secondary') not in (None,'crowdscope'):
+            raise ValueError('Expected official primary and optional crowdscope secondary')
+        if any(type(p.get(k,True)) is not bool for k in ('prefer_existing','continue_on_secondary_failure')):
+            raise ValueError('Expected boolean policy values')
+        if p.get('catalog_origin','unspecified_local') not in ('archive','local_rerun','unspecified_local'):raise ValueError('Unknown catalog origin')
+        if 'cache' in cfg or 'competition' in cfg:raise ValueError('Cache and competition use the legacy workflow')
+        prefer=p.get('prefer_existing',True)
+        if prefer!=('l4' in cfg) or (not prefer and 'catalog_origin' in p):raise ValueError('Supply l4 only for existing catalogs')
+        if (not prefer or p.get('secondary')) and 'local' not in cfg:raise ValueError('Need local L2 for fitting')
+        names=[k for k in ('local','l4','out') if k in cfg];key='local'
+    else:
+        if ('local' in cfg)==('cache' in cfg):raise ValueError('Supply either local L2 or cache')
+        key='local' if 'local' in cfg else 'cache';names=(key,'l4','out')
+    base=path.resolve().parent
+    for name in names:
         raw = cfg.get(name)
         if not isinstance(raw,str) or not raw.strip() or '://' in raw:
             raise ValueError('Expected local path: '+name)
@@ -64,6 +76,73 @@ def recipe(path):
     return cfg
 
 
+def official_first(cfg, plan):
+    from types import SimpleNamespace
+    dest=cfg['out']; policy=cfg['photometry']
+    prefer=policy.get('prefer_existing',True)
+    secondary=policy.get('secondary')=='crowdscope'
+    mode=('reference' if 'local' in cfg else 'l4') if prefer else 'official'
+    common=[cfg['ra'],cfg['dec'],'--radius',cfg['radius']]
+    if cfg.get('filters'):common+=['--filters',*cfg['filters']]
+    if 'local' in cfg:common+=['--local',cfg['local']]
+    steps={'primary':common+['--method',mode,'--out',dest/'primary']}
+    if prefer:steps['primary']+=['--l4',cfg['l4']]
+    if secondary:steps['secondary']=common+['--method','crowdscope','--out',dest/'secondary']
+    report=dict(status='PLAN',recipe=cfg,steps=steps,completed=[],environment=inventory(),
+                primary='PENDING',secondary='PENDING' if secondary else 'NOT_REQUESTED',
+                meaning='Execution only. Local catalog origin is user-declared; no automatic rerun or flux correction.',
+                source_sha256=hashlib.sha256(b''.join(f.read_bytes() for f in sorted(ROOT.glob('*.py')))).hexdigest())
+    if plan:
+        print(json.dumps(report,default=str,indent=2));return 0
+    dest.mkdir(parents=True,exist_ok=False)
+    def save():
+        tmp=dest/'workflow.tmp'
+        tmp.write_text(json.dumps(report,indent=2,default=str,allow_nan=False))
+        tmp.replace(dest/'workflow.json')
+    report['status']='RUNNING'
+    for stage,args in steps.items():
+        report['stage']=stage;save()
+        try:
+            with (dest/(stage+'.log')).open('x') as log:
+                code=subprocess.run([sys.executable,'-B',str(ROOT/'roman.py'),'phot',*map(str,args)],stdout=log,stderr=subprocess.STDOUT).returncode
+            if code:raise ValueError('Inspect '+stage+'.log')
+            folder=dest/stage; data=read(folder/'summary.json')
+            if data['status'] not in ('COMPLETE','PARTIAL'):raise ValueError('Invalid branch status')
+            if stage=='primary':
+                entries=table(folder/('l4' if mode=='l4' else 'official')/'availability.csv')
+                available=[e for e in entries if e['status'] in ('archive','rerun')]
+                if not available:raise ValueError('No usable exposures')
+                rows=table(folder/'photometry.csv')
+                if sum(int(e['rows']) for e in available)!=len(rows):raise ValueError('Catalog count mismatch')
+                contexts=sorted({e['context'] for e in available if e.get('context')})
+                report.update(available=len(available),inputs=len(entries),measurements=len(rows),
+                              primary_table=folder/'photometry.csv',recorded_catalog_contexts=contexts,
+                              provenance=policy.get('catalog_origin','unspecified_local') if prefer else 'RomanCal rerun',advisories=[])
+                if 'roman_0104.pmap' in contexts:report['advisories'].append('Check ice-flat normalization before inferring variability.')
+                if any(not e.get('context') for e in available):report['advisories'].append('Verify missing reference contexts.')
+                if not rows:report['advisories'].append('No catalog rows; not a flux upper limit.')
+            else:
+                import pandas as pd
+                from phot_compare import compare
+                crowd=pd.read_csv(folder/'crowdscope/photometry.csv').drop(columns=['distance_arcsec','rank_id'],errors='ignore')
+                ref=pd.read_csv(report['primary_table']).drop(columns=['distance_arcsec'],errors='ignore')
+                if set(crowd.file)!={e['file'] for e in entries}:raise ValueError('Exposure mismatch')
+                _,pairs=compare(crowd,ref,entries,SimpleNamespace(ra=cfg['ra'],dec=cfg['dec'],match=.10,tolerance=.20))
+                pairs['catalog_origin']=report['provenance']
+                pairs.to_csv(dest/'comparison.csv',index=False)
+                report['strict_pairs']=int(pairs.strict.sum())
+                if not report['strict_pairs']:report['advisories'].append('No strict comparison pairs.')
+            report[stage]=data['status'];report['completed'].append(stage)
+        except Exception as exc:
+            report[stage]='FAILED';report['error']=str(exc)
+            report['status']='PARTIAL' if stage=='secondary' and policy.get('continue_on_secondary_failure',True) else 'FAILED'
+            if stage=='primary' and secondary:report['secondary']='NOT_RUN'
+            save();return 2 if report['status']=='PARTIAL' else 1
+        save()
+    report['status']='PARTIAL' if any(report[k]=='PARTIAL' for k in steps) else 'COMPLETE'
+    save();print(report['status'],dest/'workflow.json');return 0 if report['status']=='COMPLETE' else 2
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__,epilog='See WORKFLOW.md for local and cached examples.')
     parser.add_argument('project',type=Path)
@@ -71,6 +150,9 @@ def main():
     o=parser.parse_args()
     cfg=recipe(o.project)
     dest=cfg['out']
+    if 'photometry' in cfg:
+        if any(dest.is_relative_to(cfg[n]) for n in ('local','l4') if n in cfg):raise ValueError('Keep output outside input trees')
+        return official_first(cfg,o.plan)
     root=cfg.get('cache',dest/'phot')
     steps={}
     if 'local' in cfg:

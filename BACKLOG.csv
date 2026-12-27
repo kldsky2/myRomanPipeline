@@ -172,4 +172,4 @@ W01,3,Feature,P0,Field test,v0.3,"Run photometry, matching and QA from local inp
 W02,3,Validation,P1,Standalone tested,v0.3,"Unify dependency import, reference checks and sanitized diagnostic bundles",Integrate with doctor; separate installed and snapshot tests
 W03,3,Feature,P0,Monitoring,v0.3,Warn about context-specific calibration risks without changing fluxes,Check recorded context and retain unmodified flux
 W04,3,Bug,P1,Open,v0.3,Propagate actual catalog provenance and fingerprints separately from access mode,Compare archive vs local rerun provenance through all outputs
-W05,3,Feature,P0,Local candidate,v0.3,Persist official results first; isolate auxiliary failure and require explicit refitting,Local catalog comparison and auxiliary failure tested; rerun and deployment pending
+W05,3,Feature,P0,Development branch,v0.3,Persist official results first; isolate auxiliary failure and require explicit refitting,Local catalog comparison and auxiliary failure tested; rerun and deployment pending

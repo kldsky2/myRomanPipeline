@@ -21,11 +21,11 @@ git branch --set-upstream-to=origin/v0.2-science-loop v0.2-science-loop
 git status -sb
 ```
 
-## Proposed milestones, not installed features
+## Proposed milestones and development status
 
 ### v0.3 — official-first workflow
 
-- [ ] W05: persist official measurements, uncertainties and flags before an optional CrowdScope comparison. Reuse suitable catalogs first. Require an explicit RomanCal rerun. Verify a failed secondary leaves the primary intact and reports partial completion. The local prototype is not included in this documentation update.
+- [ ] W05: persist official measurements, uncertainties and flags before an optional CrowdScope comparison. Reuse suitable catalogs first. Require an explicit RomanCal rerun. Verify a failed secondary leaves the primary intact and reports partial completion. The `v0.3-official-first` development branch includes the opt-in workflow; explicit rerun and Nexus deployment remain unverified. See [recipes](WORKFLOW.md#official-first-recipes-opt-in-old-recipes-are-unchanged).
 - [ ] W04: propagate parent exposure, input digest and declared provenance through every table. Reading a local file does not prove it is an archive product.
 - [ ] W02: consolidate environment checks and one sanitized ZIP, including failure logs, with the CLI. Distinguish version discovery from import and reference validation.
 - [ ] W01: verify one project recipe from plan through matching, quality flags and a compact report. Test missing catalogs, cache reuse, a multi-exposure server run and isolated branch failure. Update agent instructions and deployment notes before promotion.

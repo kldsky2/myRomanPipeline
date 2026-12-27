@@ -36,8 +36,8 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     p.add_argument('--plan',action='store_true',help='List input candidates only; do not fit or stage files')
     p.add_argument('--limit',type=int,default=20,help='Nearest CrowdScope sources in atlases; zero disables source pages only')
     p.add_argument('--no-figures',action='store_true',help='Write tables without rendering figures')
-    p.add_argument('--method','--mode',choices=['l4','official','crowdscope','all','dual'],default='dual',
-                   help='l4: Parquet only; official: rerun RomanCal only; crowdscope: blind fit only; all: three separate branches; dual: legacy auto reference')
+    p.add_argument('--method','--mode',choices=['l4','official','crowdscope','all','dual','reference'],default='dual',
+                   help='reference: local L2 keyed catalog read; l4: Parquet only; official: rerun RomanCal only; crowdscope: blind fit only; all: three separate branches; dual: legacy auto reference')
     p.add_argument('--plot-only',action='store_true',help='Rebuild reports under an existing --out, using its method and radius')
     p.add_argument('--diagnostics',action='store_true',help='Also create native exposure and individual fit diagnostics (requires L2)')
     select_ids=p.add_mutually_exclusive_group()
@@ -53,7 +53,7 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     o=p.parse_args()
     o.training=None
     if o.psf_audit or o.bright_check or any(v is not None for v in [o.psf_min_sn,o.psf_max_stars,o.psf_exclude]):
-        if o.method in ('l4','official') or o.plot_only or o.plan:p.error('Training requires a new CrowdScope fit')
+        if o.method in ('l4','official','reference') or o.plot_only or o.plan:p.error('Training requires a new CrowdScope fit')
         params=dict(min_sn=12. if o.psf_min_sn is None else o.psf_min_sn,
                     max_stars=900 if o.psf_max_stars is None else o.psf_max_stars,
                     exclude=90. if o.psf_exclude is None else o.psf_exclude,bright_check=o.bright_check,tables_only=o.no_figures)
@@ -67,12 +67,12 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
         hi=o.distance_max
         if not math.isfinite(lo) or lo<0 or (hi is not None and (not math.isfinite(hi) or hi<lo)):
             p.error('Require finite 0 <= distance-min <= distance-max')
-        if o.sources or o.source_file or o.method in ('l4','official') or o.plan or o.no_figures or o.diagnostics or o.epsf_dir:
+        if o.sources or o.source_file or o.method in ('l4','official','reference') or o.plan or o.no_figures or o.diagnostics or o.epsf_dir:
             p.error('Distance cuts require standard CrowdScope plots without explicit IDs')
         o.interval=(lo,hi)
     o.selection=None
     if o.sources or o.source_file:
-        if o.method in ('l4','official') or o.no_figures or o.plan or o.diagnostics or o.epsf_dir:
+        if o.method in ('l4','official','reference') or o.no_figures or o.plan or o.diagnostics or o.epsf_dir:
             p.error('Named plots require CrowdScope and standard figure mode')
         from phot_named import selection
         o.selection=selection(o.sources,o.source_file)
@@ -85,6 +85,7 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     if o.plot_only and (not o.out or o.local or o.archive or o.l4 or o.plan or o.no_figures or o.diagnostics or o.epsf_dir or o.official):
         p.error('--plot-only needs an existing --out, coordinates and optional --limit')
     o.official=o.official or 'auto'
+    if o.method=='reference' and not (o.local and o.l4):p.error('reference needs local L2 and L4')
     if o.method=='l4' and o.local:p.error('For L4-only use --l4 DIR, not --local')
     if o.l4 and (not o.l4.is_dir() or o.official=='rerun' or o.method in ('official','crowdscope')):
         p.error('Specify a valid L4 directory and an archive-consuming method')
@@ -134,11 +135,11 @@ def execute(o,out,products,cache,summary):
             raise ValueError('Invalid CrowdScope exposure keys')
         crowd.to_csv(out/'crowdscope'/'photometry.csv',index=False)
         summary['sources']=crowd.source_id.nunique()
-    branches={'l4':['l4'],'official':['official'],'crowdscope':[],
+    branches={'reference':['reference'],'l4':['l4'],'official':['official'],'crowdscope':[],
               'dual':['dual'],'all':['l4','official']}[o.method]
     refs={}; logs={};partial=False
     for key in branches:
-        branch=copy(o);branch.official={'l4':'archive','official':'rerun','dual':o.official}[key]
+        branch=copy(o);branch.official={'reference':'archive','l4':'archive','official':'rerun','dual':o.official}[key]
         folder=out/('l4' if key=='l4' else 'official')
         local=ref.lookup(paths,o.l4) if branch.official!='rerun' else {}
         df,log=ref.collect(paths,local,remote,branch,folder,cache)
@@ -216,6 +217,8 @@ def main():
         return
     out.mkdir(parents=True,exist_ok=True)
     for name in ['official','l4','crowdscope','comparison','figures']:(out/name).mkdir()
+    if o.method=='reference':o.official='archive'
+    if o.method=='official':o.official='rerun'
     summary=dict(status='FAILED',ra=o.ra,dec=o.dec,radius_arcsec=o.radius,match_arcsec=o.match,
                  tolerance=o.tolerance,method=o.method,branches={},mode=o.official,inputs=len(products),
                  flux='nJy; CrowdScope finite-template estimates, not aperture corrected')
