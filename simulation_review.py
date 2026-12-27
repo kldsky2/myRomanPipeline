@@ -9,14 +9,20 @@ from astropy.stats import sigma_clipped_stats
 def register(subs):
     for name in ('review', 'recovery'):
         parser = subs.add_parser(name, allow_abbrev=False, help='Offline L2 image QA' if name=='review' else 'Uncorrected finite aperture recovery',
-            description='Inspect one simulated L2 point source. No new simulation. '
+            description='Inspect simulated L2 point sources. No new simulation. '
                         'Recovery is a finite aperture ratio, not a fitted or corrected total flux.')
         parser.set_defaults(fn=measure)
         parser.add_argument('--input', type=Path, required=True, help='Directory with simulation.asdf, planning.json and truth.ecsv')
         parser.add_argument('--out', type=Path, required=True, help='New output directory')
         parser.add_argument('--scene', type=Path, help='Input ECSV in maggies (default: INPUT/scene.ecsv)')
-        parser.add_argument('--source-id', type=int, help='Required for multiple input stars')
-        parser.add_argument('--sky', type=float, nargs=2, default=[25.,40.], metavar=('INNER','OUTER'), help='Sky annulus in pixels, 20 < inner < outer <= 49')
+        target = parser.add_mutually_exclusive_group()
+        target.add_argument('--source-id', type=int, help='Select one scene ID')
+        if name == 'recovery':
+            parser.add_argument('--growth-plot',action='store_true',help='Batch only: diagnostic growth curves and binned ratios')
+            parser.add_argument('--apcorr', type=Path, help='Batch only: matched local RomanCal EE reference; diagnostic only')
+            target.add_argument('--all-sources', action='store_true', help='Measure every scene ID without plots')
+        parser.add_argument('--sky', type=float, nargs=2, action='append', metavar=('INNER','OUTER'),
+                            help='Sky annulus in pixels, 20 < inner < outer <= 49 (default 25 40; repeat for batch recovery)')
 
 
 def decode(q, q2, x, y, out):
@@ -36,9 +42,29 @@ def decode(q, q2, x, y, out):
     Table(rows=rows,names=['x','y','plane','word','mask','flag'],dtype=['i8','i8','U4','i8','i8','U60']).write(out/'flags.ecsv')
 
 
+def image_stats(m):
+    h = m.data.shape[0]
+    n=ne=bad=0
+    for k in range(0,h,256):
+        z=slice(k,k+256)
+        n+=int((~np.isfinite(m.data[z])).sum());ne+=int((~np.isfinite(m.err[z])).sum())
+        bad+=int((m.dq[z]!=0).sum())
+    return n, ne, bad
+
+
 def measure(o):
     import roman_datamodels as rdm
-    from photutils.profiles import RadialProfile,CurveOfGrowth
+    from argparse import Namespace
+    rings = o.sky or [[25., 40.]]
+    if np.isscalar(rings[0]):  # Direct callers may supply the legacy pair.
+        rings = [rings]
+    batch = getattr(o, 'all_sources', False) or len(rings) > 1
+    if (getattr(o,'apcorr',None) or getattr(o,'growth_plot',False)) and not batch:
+        raise ValueError('Use --all-sources or multiple skies with batch options')
+    if batch and o.task != 'recovery':
+        raise ValueError('Repeated sky requires recovery')
+    if any(not 20 < a < b <= 49 for a, b in rings):
+        raise ValueError('Use sky radii 20 < inner < outer <= 49')
     P=o.input; O=o.out
     scene=o.scene or P/'scene.ecsv'
     if not (P/'simulation.asdf').is_file():raise ValueError('Missing local simulation.asdf')
@@ -50,19 +76,16 @@ def measure(o):
     if p.get('meaning')=='Offline engineering preflight':raise ValueError('Not a simulation run')
     if p.get('level')!=2 or len(s)!=p.get('objects') or not len(s):
         raise ValueError('Expected a nonempty L2 simulation with matching scene size')
-    if o.source_id is None and len(s)!=1:
-        raise ValueError('Select --source-id for multi-source input; no deblending is performed')
-    sid=int(s['source_id'][0]) if o.source_id is None else o.source_id
     if s['source_id'].dtype.kind not in 'iu' or t['source_id'].dtype.kind not in 'iu':
         raise ValueError('Expected integer IDs')
-    if sid<0 or len(set(s['source_id']))!=len(s):
-        raise ValueError('Invalid or duplicate source ID')
-    s=s[s['source_id']==sid];t=t[t['source_id']==sid]
-    if len(s)!=1 or len(t)!=1 or s['type'][0]!='PSF' or not 0<float(t['counts'][0])<np.inf:
-        raise ValueError('Need one matched, rendered PSF source')
-    inner,outer=o.sky
-    if not 20<inner<outer<=49:
-        raise ValueError('Use sky radii 20 < inner < outer <= 49')
+    if len(set(s['source_id'])) != len(s):
+        raise ValueError('Duplicate scene ID')
+    if getattr(o, 'all_sources', False):
+        ids = list(map(int, s['source_id']))
+    elif o.source_id is not None or len(s) == 1:
+        ids = [int(s['source_id'][0]) if o.source_id is None else o.source_id]
+    else:
+        raise ValueError('Select --source-id for multi-source input; no deblending is performed')
     with rdm.open(str(P/'simulation.asdf')) as m:
         band=str(m.meta.instrument.optical_element);sca=str(m.meta.instrument.detector)
         args=p['arguments']
@@ -70,26 +93,55 @@ def measure(o):
             raise ValueError('Simulation and metadata disagree')
         if s[band].unit is not None or s.meta.get('flux_unit','maggies')!='maggies':
             raise ValueError('Use the saved, normalized input in maggies')
-        maggies=float(s[band][0]);truth=maggies*3631e9
-        if not 0<truth<np.inf:raise ValueError('Expected positive input maggies')
-        x,y=map(float,m.meta.wcs.invert(float(s['ra'][0]),float(s['dec'][0])))
-        tx,ty=float(t['x'][0]),float(t['y'][0]);h,w=m.data.shape
-        if not (50<=x<w-51 and 50<=y<h-51 and np.hypot(x-tx,y-ty)<1):
-            raise ValueError('Insufficient margin or truth/WCS mismatch')
-        i,j=round(x),round(y);sl=np.s_[j-50:j+51,i-50:i+51]
-        a=np.array(m.data[sl],float);e=np.array(m.err[sl],float);q=np.array(m.dq[sl],np.int64)
-        q2=np.array(m.dq2[sl],np.int64) if getattr(m,'dq2',None) is not None else None
-        n=ne=bad=0
-        for k in range(0,h,256):
-            z=slice(k,k+256)
-            n+=int((~np.isfinite(m.data[z])).sum());ne+=int((~np.isfinite(m.err[z])).sum())
-            bad+=int((m.dq[z]!=0).sum())
-        phot=m.meta.get('photometry',{})
-        conv=float(phot.get('conversion_megajanskys') or 0);area=float(phot.get('pixel_area') or 0)
+        if getattr(o,'apcorr',None):
+            from romancal.source_catalog._utils import get_ee_spline
+            if not o.apcorr.is_file():raise ValueError('Missing local aperture reference')
+            with rdm.open(str(o.apcorr)) as ref:
+                radius=getattr(ref.data,band).ee_radii
+                radius=np.asarray(radius.to_value('arcsec') if hasattr(radius,'to_value') else radius,float)
+                if not (np.isfinite(radius).all() and np.all(np.diff(radius)>0)):
+                    raise ValueError('Invalid EE reference grid')
+            o.ee=get_ee_spline(m,str(o.apcorr)),radius.min(),radius.max()
+            o.ee_hash=hashlib.sha256(o.apcorr.read_bytes()).hexdigest()
+        stats = image_stats(m)
+
+        def run(sid, ring, out):
+            options = Namespace(**{**vars(o), 'out': out, 'sky': ring})
+            return measure_one(options, s, t, sid, p, scene, m, band, sca, stats, batch)
+
+        if batch:
+            from recovery_batch import collect
+            return collect(O, ids, rings, p, stats, run, plot=getattr(o,'growth_plot',False))
+        return run(ids[0], rings[0], O)[0]
+
+
+def measure_one(o, s, t, sid, p, scene, m, band, sca, stats, batch):
+    from photutils.profiles import RadialProfile, CurveOfGrowth
+    P, O = o.input, o.out
+    n, ne, bad = stats
+    if sid < 0:
+        raise ValueError('Invalid source ID')
+    s=s[s['source_id']==sid];t=t[t['source_id']==sid]
+    if len(s)!=1 or len(t)!=1 or s['type'][0]!='PSF' or not 0<float(t['counts'][0])<np.inf:
+        raise ValueError('Need one matched, rendered PSF source')
+    inner,outer=o.sky
+    maggies=float(s[band][0]);truth=maggies*3631e9
+    if not 0<truth<np.inf:raise ValueError('Expected positive input maggies')
+    x,y=map(float,m.meta.wcs.invert(float(s['ra'][0]),float(s['dec'][0])))
+    tx,ty=float(t['x'][0]),float(t['y'][0]);h,w=m.data.shape
+    if not (50<=x<w-51 and 50<=y<h-51 and np.hypot(x-tx,y-ty)<1):
+        raise ValueError('Insufficient margin or truth/WCS mismatch')
+    i,j=round(x),round(y);sl=np.s_[j-50:j+51,i-50:i+51]
+    a=np.array(m.data[sl],float);e=np.array(m.err[sl],float);q=np.array(m.dq[sl],np.int64)
+    q2=np.array(m.dq2[sl],np.int64) if getattr(m,'dq2',None) is not None else None
+    phot=m.meta.get('photometry',{})
+    conv=float(phot.get('conversion_megajanskys') or 0);area=float(phot.get('pixel_area') or 0)
     decode(q,q2,i,j,O)
     X=x-i+50;Y=y-j+50;yy,xx=np.indices(a.shape);r=np.hypot(xx-X,yy-Y)
     flags=(q!=0) if q2 is None else ((q!=0)|(q2!=0))
     invalid=~np.isfinite(a)|~np.isfinite(e)|(e<=0);good=~(flags|invalid)
+    from recovery_batch import mask_map
+    distances = mask_map(O, i, j, q, q2, invalid, r, good)
     sky=good&(r>=inner)&(r<outer)
     if sky.sum()<100:raise ValueError('Insufficient background pixels')
     _,bg,sd=sigma_clipped_stats(a[sky],sigma=3,maxiters=5)
@@ -118,12 +170,38 @@ def measure(o):
         tab['input_nJy']=truth
         tab['ratio_uncorrected']=counts*factor/truth if status!='HOLD' else np.full(len(tab),np.nan)
         tab['quality']=['HOLD' if status=='HOLD' else ('MASKED' if c<.999999 else 'FINITE_APERTURE') for c in coverage]
-        tab.write(O/'recovery.csv',format='ascii.csv')
-        print(tab[['r_outer_pix','net_nJy','ratio_uncorrected','quality']][[4,9,19]])
-    draw(O,band,sca,maggies,a,e,q,flags,invalid,i,j,tx,ty,sd,bg,inner,outer,rp,cg,rad,coverage)
+        if batch:
+            tab['diagnostic_ratio'] = counts*factor/truth
+            if getattr(o,'apcorr',None):
+                from astropy import units as u
+                from romancal.source_catalog._calibrate import pixel_area_from_wcs
+                spline,lo,hi=o.ee
+                scale=float(np.sqrt(pixel_area_from_wcs(m.meta.wcs,np.array(x),np.array(y)).to_value(u.arcsec**2)))
+                if not 0<scale<np.inf:raise ValueError('Invalid angular pixel scale')
+                rr=rad*scale
+                fraction=np.full(len(rad),np.nan)
+                inside=(rr>=lo)&(rr<=hi)
+                if inside.any():fraction[inside]=spline(rr[inside]*u.arcsec)
+                fraction[~((fraction>0)&(fraction<=1))]=np.nan
+                tab['ee']=fraction
+                tab['ee_reference_sha256']=o.ee_hash
+                tab['ee_diagnostic_ratio']=np.where((coverage>=.999999)&(core_bad==0),tab['diagnostic_ratio']/fraction,np.nan)
+                report.update(apcorr=o.apcorr.name,apcorr_sha256=o.ee_hash,arcsec_per_pixel=scale)
+            tab['valid_area_pix2'] = cg.area
+            tab['ring_net_nJy'] = rp.profile*rp.area*factor
+            tab['aperture_status'] = np.where(cg.area <= 0, 'EMPTY',
+                np.where(coverage < .999999, 'MASKED', 'FINITE_APERTURE'))
+        else:
+            tab.write(O/'recovery.csv',format='ascii.csv')
+            print(tab[['r_outer_pix','net_nJy','ratio_uncorrected','quality']][[4,9,19]])
+    report.update(distances, sky_valid_pixels=int(sky.sum()),
+                  source_status='HOLD' if core_bad else 'CLEAR')
+    if not batch:
+        draw(O,band,sca,maggies,a,e,q,flags,invalid,i,j,tx,ty,sd,bg,inner,outer,rp,cg,rad,coverage)
     (O/'qa.json').write_text(json.dumps(report,indent=2,allow_nan=False))
-    print(status, O/'RomanISim_QA.pdf')
-    return report
+    if not batch:
+        print(status, O/'RomanISim_QA.pdf')
+    return report, tab
 
 
 def draw(O,band,sca,maggies,a,e,q,flags,invalid,i,j,tx,ty,sd,bg,inner,outer,rp,cg,rad,coverage):

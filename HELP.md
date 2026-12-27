@@ -2,6 +2,8 @@ See [Extensions and additional examples](EXTENSIONS.md) for batch archives, dete
 
 # Roman WFI pipeline: command guide
 
+[Offline project recipes and status codes](WORKFLOW.md) | [PSF/centroid matching](MATCH.md) | [Simulation batches](BATCH.md)
+
 Keep the Python files together. You can work in any directory. The examples use Bash or Zsh and assume an active Python environment with the Roman dependencies. Use `jwst_analysis` for local screening and previews on this workstation. For `core` or `mosaic`, switch to a compatible environment with `romancal` before running the command. All stages use the same interpreter as the launcher.
 
 ## Offline photometry QA (optional)

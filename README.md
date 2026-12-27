@@ -2,6 +2,10 @@
 
 A research CLI for Roman WFI data. Keep the checkout together and run `roman.py` from the directory where you want to work. This project wraps official tools and provides separate diagnostics; it is not an official mission pipeline.
 
+## One project, one entry point
+
+See [WORKFLOW.md](WORKFLOW.md) for `roman.py run project.json --plan`, local L2 + L4 analysis, or reusing a dual cache. Read `workflow.json` for partial coverage. See [MATCH.md](MATCH.md) for coordinate sensitivity and [BATCH.md](BATCH.md) for multi-source recovery.
+
 ## Start on Roman Nexus
 
 In a terminal with the Roman science environment active, clone once or fast-forward a clean existing checkout. Use an absolute path for the entry point.

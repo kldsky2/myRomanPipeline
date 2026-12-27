@@ -139,6 +139,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False);subs=p.add_subparsers(dest='task',required=True)
     from simulation_review import register
     register(subs)
+    import planning_tools
+    planning_tools.register(subs)
     for fn in [visibility,background,etc,grid,simulate,check,add_l2]:
         if fn in (simulate,check):
             from ris_phase1 import add_parser
@@ -187,6 +189,7 @@ def main():
     result['arguments']={k:str(v) for k,v in vars(o).items() if k!='fn'}
     if hasattr(o,'module'):result['support_sha256']=hashlib.sha256(o.module.read_bytes()).hexdigest()
     (o.out/'planning.json').write_text(json.dumps(result,indent=2,allow_nan=False));print(o.out/'planning.json')
+    if result.get('status')=='HOLD':sys.exit('HOLD: inspect diagnostics')
 
 
 if __name__=='__main__':

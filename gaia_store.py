@@ -12,6 +12,8 @@ import os
 import re
 import tempfile
 import time
+import random
+from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,6 +36,10 @@ MAX_BYTES = 256 * 1024**2
 
 class Unreachable(ConnectionError):
     """The endpoint did not return a usable HTTP response."""
+
+
+class ServiceBusy(Unreachable):
+    """Stop probes of the same endpoint during this command."""
 
 
 class TapError(RuntimeError):
@@ -73,23 +79,42 @@ def _decode(data, limit):
 def _tap(query, limit):
     params = dict(REQUEST='doQuery', LANG='ADQL', FORMAT='votable',
                   MAXREC=str(limit + 1), QUERY=query)
-    data = bytearray()
+    # Synchronous metadata SELECTs only: do not repeat a cone transfer.
+    metadata = ' FROM TAP_SCHEMA.' in query
+    attempts = 3 if metadata else 1
     start = time.monotonic()
-    try:
-        with requests.Session() as session:
-            session.trust_env = False  # No implicit netrc credentials or proxies.
-            with session.post(TAP, data=params, timeout=(10, 60), stream=True,
-                              allow_redirects=False) as response:
-                if response.status_code != 200:
-                    raise Unreachable(f'ESA TAP HTTP {response.status_code}')
-                for chunk in response.iter_content(65536):
-                    if time.monotonic() - start > 180:
-                        raise Unreachable('ESA TAP response timeout')
-                    data.extend(chunk)
-                    if len(data) > MAX_BYTES:
-                        raise TapError('Response too large')
-    except requests.RequestException as exc:
-        raise Unreachable('ESA TAP request failed') from exc
+    for attempt in range(1, attempts+1):
+        data = bytearray()
+        try:
+            with requests.Session() as session:
+                session.trust_env = False
+                with session.post(TAP, data=params, timeout=(10,60), stream=True,
+                                  allow_redirects=False) as response:
+                    code = response.status_code
+                    if code == 200:
+                        for chunk in response.iter_content(65536):
+                            if time.monotonic()-start > 180:
+                                raise Unreachable('ESA TAP response timeout')
+                            data.extend(chunk)
+                            if len(data)>MAX_BYTES:
+                                raise TapError('Response too large')
+                        break
+                    if code not in (429,502,503,504):
+                        raise TapError(f'ESA TAP HTTP {code}; not retried')
+                    delay = 2**attempt + random.uniform(0,1)
+                    retry = response.headers.get('Retry-After')
+                    if retry:
+                        try:
+                            seconds = int(retry) if retry.isdigit() else (
+                                parsedate_to_datetime(retry)-datetime.now(timezone.utc)).total_seconds()
+                            delay = max(delay,seconds)
+                        except (ValueError,TypeError,OverflowError):
+                            pass
+                    if attempt==attempts or delay>30 or time.monotonic()-start+delay>180:
+                        raise ServiceBusy(f'ESA TAP HTTP {code} after {attempt} attempt(s); retry later')
+        except requests.RequestException as exc:
+            raise Unreachable('ESA TAP request failed') from exc
+        time.sleep(delay)
     try:
         return _decode(data, limit)
     except TapError:
@@ -187,19 +212,26 @@ def _entries(cache, release, pin, invalid):
 def versions(cache, online=False):
     """Inventory verified snapshots; online latest is unknown on probe failure."""
     result = {'source': TAP, 'online': online, 'latest': None, 'releases': {}}
+    paused = False
+    result['latest_cached'] = None
     uncertain = False
     for release, name in TABLES.items():
         invalid = []
         cached = [m for _, m in _entries(cache, release, None, invalid)]
         info = dict(table=name, cached=cached, invalid=invalid,
                     status='cached' if cached else 'not_cached')
-        if online is True:
+        if cached and not result['latest_cached']:
+            result['latest_cached'] = release
+        if online is True and paused:
+            info.update(status='not_probed', error='Shared TAP endpoint busy; retry later')
+        elif online is True:
             try:
                 info.update(_probe(release))
             except (Unreachable, TapError) as exc:
                 info.update(status='unreachable' if isinstance(exc, Unreachable) else 'error',
                             error=str(exc))
                 uncertain = True
+                paused = isinstance(exc, ServiceBusy)
         result['releases'][release] = info
         if not uncertain and not result['latest'] and info['status'] in ('available', 'cached'):
             result['latest'] = release

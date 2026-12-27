@@ -6,7 +6,7 @@ from astropy.table import Table
 from roman_gaia import digest, write, exposure, split
 
 
-def residuals(reference, detected, radius):
+def residuals(reference, detected, radius, audit=None):
     if not 0 < radius <= 3:
         raise ValueError('Use a radius in (0,3] arcsec')
     if not len(reference) or not len(detected):
@@ -16,11 +16,19 @@ def residuals(reference, detected, radius):
     idx, dist, _ = ref.match_to_catalog_sky(sky)
     back = sky.match_to_catalog_sky(ref)[0]
     use = (back[idx]==np.arange(len(ref))) & (dist.arcsec <= radius)
+    reason = np.where(back[idx]==np.arange(len(ref)), 'matched', 'not_mutual').astype('U32')
     # Reject ambiguous candidates on either side.
     if len(sky)>1:
-        use &= ref.match_to_catalog_sky(sky, nthneighbor=2)[1].arcsec > radius
+        crowded = ref.match_to_catalog_sky(sky, nthneighbor=2)[1].arcsec <= radius
+        reason[crowded] = 'multiple_detections'
+        use &= ~crowded
     if len(ref)>1:
-        use &= sky.match_to_catalog_sky(ref, nthneighbor=2)[1].arcsec[idx] > radius
+        conflict = sky.match_to_catalog_sky(ref, nthneighbor=2)[1].arcsec[idx] <= radius
+        reason[conflict & (reason=='matched')] = 'shared_detection'
+        use &= ~conflict
+    reason[dist.arcsec>radius] = 'no_neighbor'
+    if audit is not None:
+        audit.update(source_id=reference['source_id'], reason=reason, nearest_arcsec=dist.arcsec)
     i = idx[use]
     dx, dy = ref[use].spherical_offsets_to(sky[i])
     return Table(dict(source_id=reference['source_id'][use], row=detected['row'][i],
@@ -36,7 +44,7 @@ def metrics(tab):
                 rms_mas=float(np.sqrt(np.mean(d*d))),p95_mas=float(np.percentile(d,95)))
 
 
-def load(run,radius):
+def load(run,radius,details=None):
     import roman_datamodels as rdm
     import pyarrow.parquet as pq
     audit = json.loads((run/'audit.json').read_text())
@@ -84,22 +92,49 @@ def load(run,radius):
         tr=SkyCoord(train['RA'],train['DEC'],unit='deg')
         sky=SkyCoord(detections['ra'],detections['dec'],unit='deg')
         detections=detections[sky.match_to_catalog_sky(tr)[1].arcsec>radius]
-    matched=residuals(test,detections,radius)
+    if len(detections):
+        matched=residuals(test,detections,radius,details)
+    else:
+        matched=Table(names=['source_id','row','x','y','east_mas','north_mas','separation_mas'],
+                      dtype=[test['source_id'].dtype,int,float,float,float,float,float])
+        if details is not None:
+            details.update(source_id=test['source_id'],reason=['no_neighbor']*len(test),nearest_arcsec=np.full(len(test),np.nan))
     return matched,dict(release=g['release'],snapshot=g['snapshot']['sha256'],
                         identity=g['identity'],holdout=len(test),fit=audit.get('fit'),
                         coordinates=list(pair),**metrics(matched))
 
 
+def groups(tab,run):
+    from astropy.table import join
+    if not len(tab):return {}
+    test=Table.read(run/'gaia'/'holdout.ecsv')
+    regions={'all':tab,'y_lt_256':tab[tab['y']<256],'y_ge_256':tab[tab['y']>=256]}
+    if 'phot_g_mean_mag' in test.colnames:
+        joined=join(tab,test[['source_id','phot_g_mean_mag']],keys='source_id')
+        mag=np.ma.asarray(joined['phot_g_mean_mag'],dtype=float).filled(np.nan)
+        for name,keep in [('bright',mag<20),('faint',mag>=20),('unknown',~np.isfinite(mag))]:
+            for label,mask in [('low',joined['y']<256),('rest',joined['y']>=256)]:
+                regions[name+'_'+label]=joined[keep & mask]
+    return {name:dict(**metrics(t),east_median_mas=float(np.median(t['east_mas'])),
+                      north_median_mas=float(np.median(t['north_mas'])),above_50=int(sum(t['separation_mas']>50)))
+            for name,t in regions.items() if len(t)}
+
+
 def evaluate(run,out,radius=.3,other=None,pair_pixel=.05):
-    a,left=load(run,radius)
+    reasons={}
+    a,left=load(run,radius,reasons)
     report=dict(status='DIAGNOSTIC' if len(a)>=10 else 'HOLD',left=left,radius_arcsec=radius,
                 meaning='Against held-out stars in each Gaia release, not external absolute accuracy. Match cut truncates residuals.')
-    tables={'left':a}
+    tables={'left':a,'left_holdout':Table(reasons)}
+    report['left']['diagnostics']=groups(a,run)
     if other is not None:
         if not 0 < pair_pixel <= 1 or run.resolve()==other.resolve():
             raise ValueError('Need distinct runs and pair tolerance in (0,1] pixel')
         report['pair_pixel']=pair_pixel
-        b,right=load(other,radius)
+        other_reasons={}
+        b,right=load(other,radius,other_reasons)
+        tables['right_holdout']=Table(other_reasons)
+        right['diagnostics']=groups(b,other)
         if left['identity']!=right['identity'] or left['coordinates']!=right['coordinates']:
             raise ValueError('Different exposures or detection estimators')
         # Pair Roman detections by detector positions, not Gaia source IDs.

@@ -239,5 +239,7 @@ def pipeline(path,args,inventory,report,local):
             os.chdir(here)
             log['outputs'] = sorted(p.name for p in dest.iterdir())
             report(dest/'audit.json',log)
+            if log.get('status')=='RETURNED' and log.get('gaia',{}).get('held_out'):
+                print('Next: roman.py gaia evaluate --run', repr(str(dest.resolve())), '--out NEW_DIRECTORY (validation.json, left.ecsv, left_holdout.ecsv)')
     if log['status']=='PARTIAL':
         raise RuntimeError('Full chain incomplete; inspect audit.json')

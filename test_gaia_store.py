@@ -58,6 +58,37 @@ class Store(unittest.TestCase):
     def get(self, release='latest', **kwargs):
         return g.fetch(self.cache, release, 359.9, 0, 0.5, **kwargs)
 
+    @patch('gaia_store.time.sleep')
+    def test_transient_metadata(self, sleep):
+        busy = MagicMock(status_code=503, headers={'Retry-After':'2'})
+        busy.__enter__.return_value = busy
+        success = self.reply(g.TAP, data={'QUERY':'SELECT table_name FROM TAP_SCHEMA.tables'},
+                             timeout=1, stream=True, allow_redirects=False)
+        self.post.side_effect = [busy, success]
+        self.assertEqual(g._names('tables','table_name',g.TABLES['dr3']),{g.TABLES['dr3']})
+        self.assertEqual(sleep.call_count,1)
+        self.assertGreaterEqual(sleep.call_args.args[0],2)
+
+    @patch('gaia_store.time.sleep')
+    def test_service_pause(self, sleep):
+        busy = MagicMock(status_code=503, headers={})
+        busy.__enter__.return_value = busy
+        self.post.side_effect = lambda *a,**k:busy
+        result = g.versions(self.cache, online=True)
+        self.assertIsNone(result['latest'])
+        self.assertEqual(self.post.call_count,3)
+        self.assertEqual(result['releases']['dr3']['status'],'not_probed')
+        self.assertEqual(sleep.call_count,2)
+        self.post.reset_mock()
+        busy.headers={'Retry-After':'600'}
+        with self.assertRaises(g.Unreachable):
+            self.get('dr4',online=True)
+        self.assertEqual(self.post.call_count,1)
+        busy.status_code=400
+        with self.assertRaises(g.TapError):
+            self.get('dr4',online=True)
+        self.assertEqual(self.post.call_count,2)
+
     def test_offline(self):
         self.assertIsNone(g.versions(self.cache)['latest'])
         with self.assertRaises(FileNotFoundError):
