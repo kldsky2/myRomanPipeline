@@ -35,6 +35,8 @@ python "$R" archive --manifest archive.json --ids 1 3 --out ./data --plan
 python "$R" archive --manifest archive.json --level 2 4 --kind cal cat --filters F158 F213 --out ./data --download
 ```
 
+Archive output defaults to a short summary (decimal KB, MB, GB, TB). CSV/JSON keep exact byte counts. Use `--verbose` for file IDs and individual rows, or `--legacy` for scripts parsing the original byte-based output. On interactive terminals downloads display the current pending file, file and total percentages, and rolling transfer speed. Total progress includes verified cached bytes; speed excludes them. Redirected output uses plain lines instead of cursor movement.
+
 Coordinates query public metadata only. --save writes the full, unfiltered inventory, a CSV with stable file IDs, and a grouped _summary.csv. Use a fresh filename. --manifest reuses this JSON offline for plans. Filters are OR within a flag and AND across flags. Use numeric levels as listed, e.g. --level 3 --kind coadd. Check the actual archive categories: selecting a level alone can include auxiliary files. Gaps are not proof of no observations.
 
 Transfers require --manifest --download; also add --all only if deliberately transferring every entry. Repeat the identical command to resume verified partial files or skip verified completed files. Keep the associated checkpoint files; unverified existing files are protected. Use the same --out root (default ./data) for previews and transfers. Products are grouped under L<level>/<filter>/ or MULTI. Use --local ./data/L2 and --l4 ./data/L4 for photometry. No implicit transfer via archive plans; other stages can still fetch remote inputs.

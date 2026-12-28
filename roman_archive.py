@@ -1,12 +1,17 @@
 """Public Roman archive: query metadata or replay a frozen inventory offline."""
 import argparse
+from collections import deque
+from contextlib import redirect_stdout
 import csv
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
+import time
 from urllib.parse import urlsplit, unquote
 
 if __package__:
@@ -371,7 +376,89 @@ def product_url(session, f):
     return url
 
 
-def transfer(session, f, path):
+def amount(n):
+    if n is None:
+        return 'unknown'
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
+        if n < 1000 or unit == 'TB':
+            return f'{n:.0f} B' if unit == 'B' else f'{n:.2f} {unit}'
+        n /= 1000
+
+
+def query(pos, args):
+    if args.verbose or args.legacy:
+        return coord.search(pos)
+    # Only suppress successful source statistics, never stderr or failures.
+    log = io.StringIO()
+    try:
+        with redirect_stdout(log):
+            result = coord.search(pos)
+    except BaseException:
+        print(log.getvalue(), end='')
+        raise
+    stats = {f'{src} {row}' for src, row in result.get('sources', {}).items()
+             if row.get('ok') and not row.get('excluded')}
+    for line in log.getvalue().splitlines():
+        if line not in stats:
+            print(line)
+    return result
+
+
+class Progress:
+    def __init__(self, index, count, f, other, total):
+        self.label = f"[{index}/{count}] {f['name']}"
+        self.size, self.other, self.total = f['size'], other, total
+        self.tty = sys.stdout.isatty()
+        self.width = 0
+        self.samples = deque()
+        self.speed = '--/s'
+        self.last = time.monotonic()
+        # Keep the full name on a fixed line; only redraw ASCII counters.
+        self.compact = (self.tty and os.environ.get('TERM', '') not in ('', 'dumb')
+                        and len(self.label) < shutil.get_terminal_size().columns)
+        print(self.label, flush=True)
+
+    def counters(self, n):
+        done = self.other + n
+        return (f'File {amount(n)}/{amount(self.size)} {n*100/self.size:.1f}% | '
+                f'Total {amount(done)}/{amount(self.total)} {done*100/self.total:.1f}% | {self.speed}')
+
+    def update(self, n):
+        now = time.monotonic()
+        samples = self.samples
+        first = not samples
+        samples.append((now, n))
+        while len(samples) > 2 and samples[1][0] <= now - 3:
+            samples.popleft()
+        start, offset = samples[0]
+        if now > start:
+            self.speed = amount((n - offset) / (now - start)) + '/s'
+        if not self.tty:
+            if now - self.last >= 10 and n < self.size:
+                print(self.label, self.counters(n), flush=True)
+                self.last = now
+            return
+        if not first and now - self.last < .2 and n < self.size:
+            return
+        self.last = now
+        limit = max(0, shutil.get_terminal_size().columns - 1)
+        line = self.counters(n)
+        if len(line) > limit:
+            line = (f'File {n*100/self.size:.1f}% | Total {amount(self.other+n)}/{amount(self.total)} '
+                    f'{(self.other+n)*100/self.total:.1f}% | {self.speed}')
+        if len(line) > limit:
+            line = f'F:{n*100//self.size}% T:{(self.other+n)*100//self.total}% {self.speed}'
+        line = line[:limit]
+        print('\r' + line.ljust(min(limit, self.width)), end='', flush=True)
+        self.width = len(line)
+
+    def clear(self):
+        if self.width:
+            print('\r' + ' ' * self.width + '\r', end='', flush=True)
+            self.width = 0
+
+
+def transfer(session, f, path, progress=None):
     import fcntl
     part, state, lock = paths(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -404,11 +491,15 @@ def transfer(session, f, path):
                     out.seek(n)
                     out.truncate()
                     try:
+                        if progress:
+                            progress.update(n)
                         for block in r.iter_content(CHUNK):
                             require(n + len(block) <= size, 'Oversized response')
                             out.write(block)
                             sha.update(block)
                             n += len(block)
+                            if progress:
+                                progress.update(n)
                             if n - meta['bytes'] >= 16 * CHUNK:
                                 out.flush()
                                 os.fsync(out.fileno())
@@ -452,6 +543,9 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
         p.add_argument('--' + key, nargs='+', type=convert, action='extend')
     p.add_argument('--out', type=Path, default=Path('data'))
     p.add_argument('--all', action='store_true', help='Confirm transfer of every listed product')
+    display = p.add_mutually_exclusive_group()
+    display.add_argument('--verbose', action='store_true', help='Show source statistics and individual inventory rows')
+    display.add_argument('--legacy', action='store_true', help='Old byte counts and per-ID output for scripts; no live progress')
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--check-origin', action='store_true', help='Resolve selected manifest IDs online without requesting file bytes or showing URLs')
     mode.add_argument('--plan', action='store_true', help='Preview only (default)')
@@ -482,7 +576,7 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
             for i,(label,ra,dec) in enumerate(points,1):
                 path=a.out/f'target_{i:05d}.json'
                 try:
-                    data=coord.search((ra,dec));save(freeze(data),path)
+                    data=query((ra,dec),a);save(freeze(data),path)
                     gaps=len(data['gaps']);failed |= bool(gaps)
                     w.writerow([label,ra,dec,path.name,len(data['files']),gaps,'PARTIAL' if gaps else 'COMPLETE'])
                 except Exception as exc:
@@ -500,7 +594,7 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
             doc = json.loads(a.manifest.expanduser().read_bytes())
         else:
             require(not a.download and len(a.position) == 2, 'Supply RA DEC; --download requires --manifest')
-            doc = freeze(coord.search(coord.validate(*a.position)))
+            doc = freeze(query(coord.validate(*a.position), a))
             if a.save:
                 save(doc, a.save.expanduser())
         m = load(doc)
@@ -523,10 +617,22 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
             received += n
             ready += status == 'cached'
             if status != 'cached':
-                pending.append((f, path))
-            print(f"#{f['id']} {relative(m, f)} {f['kind']} {size or 'unknown'} B {status} {n} B")
-        print(f'Selected {len(jobs)}/{len(m["files"])} | known size {total} B | unknown {unknown} | '
-              f'cached {ready} | verified {received} B | known remaining {total-received} B | errors {errors}')
+                pending.append((f, path, n))
+            if a.legacy:
+                print(f"#{f['id']} {relative(m, f)} {f['kind']} {size or 'unknown'} B {status} {n} B")
+            elif a.verbose or status == 'unsafe or unverified cache':
+                print(f"#{f['id']} {relative(m, f)} {f['kind']} {amount(size)} {status} {amount(n)}",
+                      file=sys.stderr if status == 'unsafe or unverified cache' else sys.stdout)
+        if a.legacy or a.verbose:
+            fmt = (lambda n: f'{n} B') if a.legacy else amount
+            print(f'Selected {len(jobs)}/{len(m["files"])} | known size {fmt(total)} | unknown {unknown} | '
+                  f'cached {ready} | verified {fmt(received)} | known remaining {fmt(total-received)} | errors {errors}')
+        else:
+            extra = f' + {unknown} unknown sizes' if unknown else ''
+            print(f'Selected {len(jobs)}/{len(m["files"])} | {amount(total)}{extra} | '
+                  f'Cached {ready} | Remaining {amount(total-received)}{extra}', flush=True)
+            if a.save:
+                print('Details:', a.save.with_suffix('.csv'), '|', a.save.stem + '_summary.csv')
         require(not errors, 'Resolve local cache errors before transfer')
         if a.check_origin:
             require(jobs, 'No matching files')
@@ -537,8 +643,22 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
                     print('Accepted HTTPS origin:', checked.hostname, 'filename matches; no file requested')
         if a.download and pending:
             with coord.public_session() as session:
-                for f, path in pending:
-                    print(f"#{f['id']} {transfer(session, f, path)}")
+                for index, (f, path, offset) in enumerate(pending, 1):
+                    if a.legacy:
+                        print(f"#{f['id']} {transfer(session, f, path)}")
+                        continue
+                    progress = Progress(index, len(pending), f, received - offset, total)
+                    try:
+                        status = transfer(session, f, path, progress)
+                    finally:
+                        progress.clear()
+                    received += f['size'] - offset
+                    if progress.compact and not a.verbose:
+                        print('\033[1A\r\033[2K', end='', flush=True)
+                    else:
+                        print(status, progress.counters(f['size']), flush=True)
+            if not a.legacy:
+                print(f'Complete: {len(jobs)} files | {amount(total)} | {a.out}', flush=True)
         if not jobs and m.get('gaps'):raise Invalid('Incomplete inventory; coverage unresolved')
         return 0 if jobs or not m['files'] else 1
     except Invalid as exc:

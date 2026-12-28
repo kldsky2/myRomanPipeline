@@ -4,6 +4,7 @@ Examples:
   python test_rwfi_offline.py -v
   python test_rwfi_offline.py Offline.test_context"""
 import hashlib
+import io
 import importlib.util
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 
@@ -80,9 +82,95 @@ class Offline(unittest.TestCase):
         args=('archive','--manifest',str(path))
         log=self.cli(ROOT/'roman.py',0,*args,'--level','2','4','--kind','cal','cat','--filters','F158','--plan')
         self.assertIn('Selected 2/3',log)
+        self.assertNotIn('rtest_cal',log)
+        self.assertIn('rtest_cal',self.cli(ROOT/'roman.py',0,*args,'--verbose'))
+        legacy=self.cli(ROOT/'roman.py',0,*args,'--ids','1','--legacy')
+        self.assertEqual(legacy, '#1 L2/F158/rtest_cal.asdf cal 17 B new 0 B\n'
+                         'Selected 1/3 | known size 17 B | unknown 0 | cached 0 | verified 0 B | known remaining 17 B | errors 0\n')
         self.assertNotIn('rtest_segm',log)
         self.assertIn('Selected 1/3',self.cli(ROOT/'roman.py',0,*args,'--ids','2'))
         self.assertFalse((self.cwd/'data').exists())
+
+    def test_archive_query_output(self):
+        import roman_archive as archive
+        self.assertEqual([archive.amount(1000**i) for i in range(5)],
+                         ['1 B', '1.00 KB', '1.00 MB', '1.00 GB', '1.00 TB'])
+        def search(pos):
+            sources = {'CAOM': {'ok': True}, 'WFI': {'ok': False, 'error': 'timeout'}}
+            for key, row in sources.items():
+                print(key, row)
+            return dict(schema=1, parents={}, files=[], gaps=['timeout'], sources=sources)
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(archive.coord, 'search', search), patch('sys.stdout', out), patch('sys.stderr', err):
+            self.assertEqual(archive.main(['10', '20']), 1)
+        self.assertNotIn('CAOM', out.getvalue())
+        self.assertIn('timeout', out.getvalue())
+        self.assertIn('archive gaps', err.getvalue())
+
+    def test_archive_progress(self):
+        import roman_archive as archive
+        import os
+        name = 'r' * 180 + '.asdf'
+        for tty in (True, False):
+            out = io.StringIO()
+            out.isatty = lambda: tty
+            with patch('sys.stdout', out), patch.object(archive, 'time') as clock, \
+                    patch.object(archive.shutil, 'get_terminal_size', return_value=os.terminal_size((32, 20))):
+                clock.monotonic.side_effect = [0, 0, .01, 1, 4, 11]
+                progress = archive.Progress(2, 3, dict(name=name, size=10000), 10000, 20000)
+                for n in (4000, 4100, 5000, 5300, 6000):
+                    progress.update(n)
+                progress.clear()
+            text = out.getvalue()
+            self.assertIn('[2/3] ' + name, text)
+            self.assertIn('100 B/s', text)
+            if tty:
+                self.assertIn('F:60% T:80%', text)
+                self.assertNotIn('F:41%', text)
+                self.assertTrue(all(len(line) < 32 for line in text.split('\r')[1:]))
+                self.assertRegex(text, r'\r +\r$')
+            else:
+                self.assertNotIn('\r', text)
+                self.assertEqual(len(text.splitlines()), 2)
+                self.assertIn('Total 16.00 KB/20.00 KB', text)
+
+    def test_archive_stream_resume(self):
+        import roman_archive as archive
+        files = [dict(name=name, uri=archive.coord.PREFIX+name, size=10, level='2', kind='cal',
+                      parents=['p'], access='PUBLIC') for name in ('a.asdf', 'b.asdf')]
+        path = self.cwd/'inventory.json'
+        archive.save(archive.freeze(dict(schema=1, parents={'p': {'band':'F158'}}, files=files)), path)
+        # macOS temporary directories may have a symlinked ancestor.
+        args = ['--manifest', str(path), '--out', str(self.cwd.resolve()), '--download']
+        session = MagicMock()
+        response = session.get.return_value.__enter__.return_value
+        response.status_code = 206
+        def run(offset, blocks, options, tty=False):
+            response.headers = {'ETag':'"v1"', 'Content-Range':f'bytes {offset}-9/10', 'Content-Length':str(10-offset)}
+            response.iter_content.return_value = blocks
+            out, err = io.StringIO(), io.StringIO()
+            out.isatty = lambda: tty
+            with patch.object(archive.coord, 'public_session', return_value=session), \
+                    patch.object(archive, 'product_url', return_value='offline'), \
+                    patch.object(archive, 'time') as clock, patch('sys.stdout', out), patch('sys.stderr', err):
+                session.__enter__.return_value = session
+                clock.monotonic.side_effect = range(20)
+                code = archive.main(args + options)
+            return code, out.getvalue(), err.getvalue()
+        code, log, err = run(0, [b'#ASDF12345'], ['--ids', '1', '--legacy'])
+        self.assertEqual(code, 0, err)
+        self.assertTrue(log.endswith('#1 verified\n'))
+        code, log, err = run(0, [b'#ASDF'], ['--all'], True)
+        self.assertEqual(code, 1)
+        self.assertIn('Short response', err)
+        self.assertRegex(log, r'\r +\r$')
+        code, log, err = run(5, [b'12345'], ['--all'])
+        self.assertEqual(code, 0, err)
+        self.assertIn('[1/1] b.asdf', log)
+        self.assertIn('File 10 B/10 B 100.0% | Total 20 B/20 B 100.0% | 5 B/s', log)
+        self.assertEqual(session.get.call_args.kwargs['headers']['Range'], 'bytes=5-9')
+        self.assertEqual(session.get.call_args.kwargs['headers']['If-Match'], '"v1"')
+        self.assertEqual((self.cwd/'L2/F158/b.asdf').read_bytes(), b'#ASDF12345')
 
     def test_distance_rank(self):
         import pandas as pd
