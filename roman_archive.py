@@ -21,6 +21,7 @@ else:
 
 API = 'https://mast.stsci.edu/search/roman/api/v0.1/get_product_dl_info'
 CHUNK = 1024 * 1024
+BACKOFF = (1, 2, 4)
 
 
 class Invalid(ValueError):
@@ -347,9 +348,21 @@ def checkpoint(state, meta):
     os.replace(tmp.name, state)
 
 
+class Transient(Invalid):
+    """Retryable failure with a public, URL-free description."""
+
+
+def check_status(response, expected):
+    code = response.status_code
+    if code != expected:
+        error = Transient if code in (408, 429) or 500 <= code < 600 else Invalid
+        raise error(f'HTTP {code}')
+
+
 def product_url(session, f):
     with session.get(API, params={'product_name': f['uri']}, timeout=(8, 30), allow_redirects=False) as r:
-        require(r.status_code == 200 and 'json' in r.headers.get('Content-Type', '').lower(), 'MAST resolution failed')
+        check_status(r, 200)
+        require('json' in r.headers.get('Content-Type', '').lower(), 'MAST resolution failed')
         url = r.json()['url']
     require(isinstance(url, str) and url.startswith('https://') and '#' not in url
             and not re.search(r'[\x00-\x20\x7f]', url), 'Invalid storage transport')
@@ -457,6 +470,30 @@ class Progress:
             print('\r' + ' ' * self.width + '\r', end='', flush=True)
             self.width = 0
 
+    def retry(self):
+        self.clear()
+        self.samples.clear()
+        self.speed = '--/s'
+        self.compact = False  # A retry line now separates the label and counters.
+
+
+def failure_detail(exc):
+    # requests wraps socket errors in urllib3 exceptions, often inside args.
+    # Never format exceptions, request objects, headers or response bodies.
+    pending, seen = [exc], set()
+    detail = type(exc).__name__
+    while pending:
+        cause = pending.pop()
+        if not isinstance(cause, BaseException) or id(cause) in seen:
+            continue
+        seen.add(id(cause))
+        if isinstance(cause, OSError) and type(cause.errno) is int:
+            if cause is not exc:
+                detail += ' / ' + type(cause).__name__
+            return f'{detail} errno={cause.errno}'
+        pending.extend((*cause.args, getattr(cause, 'reason', None), cause.__context__, cause.__cause__))
+    return detail
+
 
 def transfer(session, f, path, progress=None):
     import fcntl
@@ -464,6 +501,24 @@ def transfer(session, f, path, progress=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     with lock.open('a') as guard:
         fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for attempt in range(len(BACKOFF) + 1):
+            try:
+                return transfer_once(session, f, path, part, state, progress)
+            except Transient as exc:
+                if attempt == len(BACKOFF):
+                    raise Invalid(f"#{f['id']} {exc}; retries exhausted; rerun to resume") from None
+                delay = BACKOFF[attempt]
+                if progress:
+                    progress.retry()
+                print(f"#{f['id']} {exc}; retry {attempt+1}/{len(BACKOFF)} in {delay}s",
+                      file=sys.stderr, flush=True)
+                time.sleep(delay)
+
+
+def transfer_once(session, f, path, part, state, progress):
+    from requests import exceptions as net
+    stage = 'cache'
+    try:
         status, n, meta = inspect(f, path)
         if status == 'cached':
             return 'skipped'
@@ -472,14 +527,19 @@ def transfer(session, f, path, progress=None):
             headers = {'Range': f'bytes={n}-{size-1}', 'Accept-Encoding': 'identity'}
             if meta:
                 headers['If-Match'] = meta['etag']
-            with session.get(product_url(session, f), stream=True, headers=headers,
+            stage = 'resolve'
+            url = product_url(session, f)
+            stage = 'range'
+            with session.get(url, stream=True, headers=headers,
                              timeout=(8, 90), allow_redirects=False) as r:
+                check_status(r, 206)
                 h = r.headers
                 tag = h.get('ETag', '')
-                require(r.status_code == 206 and h.get('Content-Range') == f'bytes {n}-{size-1}/{size}' and
+                require(h.get('Content-Range') == f'bytes {n}-{size-1}/{size}' and
                         h.get('Content-Length') == str(size-n) and h.get('Content-Encoding', 'identity') == 'identity' and
                         re.fullmatch(r'"[A-Za-z0-9._-]+"', tag) and tag == meta.get('etag', tag),
                         'Range, size or ETag mismatch')
+                stage = 'checkpoint'
                 expected = h.get('x-amz-meta-content-md5') or tag.strip('"')
                 if not meta:
                     part.touch(exist_ok=False)
@@ -493,7 +553,9 @@ def transfer(session, f, path, progress=None):
                     try:
                         if progress:
                             progress.update(n)
+                        stage = 'stream'
                         for block in r.iter_content(CHUNK):
+                            stage = 'write'
                             require(n + len(block) <= size, 'Oversized response')
                             out.write(block)
                             sha.update(block)
@@ -505,12 +567,19 @@ def transfer(session, f, path, progress=None):
                                 os.fsync(out.fileno())
                                 meta.update(bytes=n, sha256=sha.hexdigest())
                                 checkpoint(state, meta)
+                            stage = 'stream'
                     finally:
+                        previous = stage
+                        stage = 'checkpoint'
                         out.flush()
                         os.fsync(out.fileno())
                         meta.update(bytes=n, sha256=sha.hexdigest())
                         checkpoint(state, meta)
-        require(n == size == part.stat().st_size, 'Short response; rerun to resume')
+                        stage = previous
+            if n < size:
+                raise Transient(f'Short response at {n}/{size} bytes')
+        stage = 'verify'
+        require(n == size == part.stat().st_size, 'Partial file size mismatch')
         sha, md5 = hashes(part, size)
         require(sha.hexdigest() == meta['sha256'] == f.get('sha256', meta['sha256']) and
                 (not meta['md5'] or md5.hexdigest() == meta['md5'].lower()), 'Product checksum mismatch')
@@ -526,6 +595,15 @@ def transfer(session, f, path, progress=None):
         os.link(part, path)
         part.unlink()
         return 'verified'
+    except Invalid as exc:
+        raise type(exc)(f'{stage}: {exc}') from None
+    except Exception as exc:
+        retry = (stage in ('resolve', 'range', 'stream') and
+                 isinstance(exc, (net.ConnectionError, net.Timeout, net.ChunkedEncodingError,
+                                  ConnectionError, TimeoutError)) and
+                 not isinstance(exc, (net.SSLError, net.ProxyError)))
+        error = Transient if retry else Invalid
+        raise error(f'{stage}: {failure_detail(exc)}') from None
 
 
 def main(argv=None):
@@ -665,7 +743,7 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
         print('Error:', exc, file=sys.stderr)
     except Exception as exc:
         # HTTP exceptions may contain signed query strings.
-        print('Archive operation failed:', type(exc).__name__, file=sys.stderr)
+        print('Archive operation failed:', failure_detail(exc), file=sys.stderr)
     return 1
 
 

@@ -172,6 +172,94 @@ class Offline(unittest.TestCase):
         self.assertEqual(session.get.call_args.kwargs['headers']['If-Match'], '"v1"')
         self.assertEqual((self.cwd/'L2/F158/b.asdf').read_bytes(), b'#ASDF12345')
 
+    def test_archive_retry_resume(self):
+        import fcntl
+        import requests
+        import roman_archive as archive
+        path = self.cwd.resolve()/'a.asdf'
+        f = dict(id=64, name=path.name, size=10, uri=archive.coord.PREFIX+path.name)
+        session = MagicMock()
+        def response(code, offset=0, blocks=()):
+            r = MagicMock(status_code=code)
+            r.__enter__.return_value = r
+            r.headers = {'ETag':'"v1"', 'Content-Range':f'bytes {offset}-9/10', 'Content-Length':str(10-offset)}
+            r.iter_content.return_value = blocks
+            return r
+
+        def broken():
+            yield b'#ASDF'
+            raise requests.ConnectionError('private', ConnectionResetError(54, 'private'))
+
+        session.get.side_effect = [response(206, 0, broken()), response(503),
+                                   response(206, 5, [b'12']), response(206, 7, [b'345'])]
+        def paused(delay):
+            with archive.paths(path)[2].open('a') as lock, self.assertRaises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(archive.inspect(f, path)[1], 7 if delay == 4 else 5)
+
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(archive, 'product_url', side_effect=['private'+str(i) for i in range(4)]), \
+                patch.object(archive.time, 'sleep', side_effect=paused) as sleep, \
+                patch('sys.stdout', out), patch('sys.stderr', err):
+            progress = archive.Progress(1, 1, f, 10, 20)
+            self.assertEqual(archive.transfer(session, f, path, progress), 'verified')
+        self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2, 4])
+        for i, (call, offset) in enumerate(zip(session.get.call_args_list, [0, 5, 5, 7], strict=True)):
+            self.assertEqual(call.args[0], 'private'+str(i))
+            headers = call.kwargs['headers']
+            self.assertEqual(headers['Range'], f'bytes={offset}-9')
+            self.assertEqual(headers.get('If-Match'), '"v1"' if offset else None)
+        self.assertIn('stream: ConnectionError / ConnectionResetError errno=54', err.getvalue())
+        self.assertIn('range: HTTP 503', err.getvalue())
+        self.assertIn('Short response', err.getvalue())
+        self.assertNotIn('private', out.getvalue()+err.getvalue())
+        self.assertEqual([n for _, n in progress.samples], [7, 10])
+        self.assertIn('Total 20 B/20 B', progress.counters(10))
+        self.assertEqual(path.read_bytes(), b'#ASDF12345')
+
+    def test_archive_retry_limits(self):
+        import requests
+        import roman_archive as archive
+        path = self.cwd.resolve()/'a.asdf'
+        f = dict(id=64, name=path.name, size=10, uri=archive.coord.PREFIX+path.name)
+        session = MagicMock()
+        response = session.get.return_value.__enter__.return_value
+        response.status_code = 429
+        with patch.object(archive.time, 'sleep') as sleep, patch('sys.stderr', new_callable=io.StringIO) as err:
+            with self.assertRaisesRegex(archive.Invalid, 'resolve: HTTP 429; retries exhausted'):
+                archive.transfer(session, f, path)
+            self.assertEqual(session.get.call_count, 4)
+            self.assertEqual(sleep.call_count, 3)
+            sleep.reset_mock()
+            session.get.side_effect = [requests.Timeout('private'), requests.exceptions.SSLError('private')]
+            with self.assertRaisesRegex(archive.Invalid, 'resolve: SSLError$'):
+                archive.transfer(session, f, path)
+            sleep.assert_called_once_with(1)
+            self.assertIn('resolve: Timeout', err.getvalue())
+            self.assertNotIn('private', err.getvalue())
+            sleep.reset_mock()
+            session.get.side_effect = None
+            with patch.object(archive, 'product_url', return_value='private'):
+                for code in (403, 412, 206):
+                    response.status_code = code
+                    response.headers = {}
+                    with self.assertRaisesRegex(archive.Invalid, 'range:'):
+                        archive.transfer(session, f, path)
+                response.headers = {'ETag':'"v1"', 'Content-Range':'bytes 0-9/10', 'Content-Length':'10'}
+                response.iter_content.side_effect = KeyboardInterrupt
+                with self.assertRaises(KeyboardInterrupt):
+                    archive.transfer(session, f, path)
+                response.headers['ETag'] = '"v2"'
+                with self.assertRaisesRegex(archive.Invalid, 'ETag mismatch'):
+                    archive.transfer(session, f, path)
+                response.headers['ETag'] = '"v1"'
+                response.iter_content.side_effect = requests.exceptions.ChunkedEncodingError('private')
+                with patch.object(archive, 'checkpoint', side_effect=OSError(28, 'private')):
+                    with self.assertRaisesRegex(archive.Invalid, 'checkpoint: OSError errno=28$'):
+                        archive.transfer(session, f, path)
+            sleep.assert_not_called()
+            self.assertFalse(path.exists())
+
     def test_distance_rank(self):
         import pandas as pd
         from phot_rank import ranked,attach
