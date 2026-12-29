@@ -348,6 +348,10 @@ def checkpoint(state, meta):
     os.replace(tmp.name, state)
 
 
+class Exhausted(Invalid):
+    """Only a spent retry budget may be skipped in a batch."""
+
+
 class Transient(Invalid):
     """Retryable failure with a public, URL-free description."""
 
@@ -389,6 +393,74 @@ def product_url(session, f):
     return url
 
 
+PUBLIC_BUCKET = 'https://stpubdata.s3.amazonaws.com/'
+
+
+def public_key(f):
+    """Narrow public product allowlist; never derive a key for L1 or private data."""
+    name = f.get('name', '')
+    if (f.get('access') != 'PUBLIC' or f.get('uri') != coord.PREFIX + name or
+            type(f.get('size')) is not int or f['size'] <= 0):
+        return None
+    exposure = r'r([0-9]{5})[0-9]{14}_[0-9]{4}_wfi(?:0[1-9]|1[0-8])_f[0-9]{3}'
+    mosaic = r'r([0-9]{5})_p_v[0-9]{14}_[0-9]{3}[mp][0-9]{2}x[0-9]+y[0-9]+_f[0-9]{3}'
+    patterns = {('2', 'cal'): exposure + r'_cal\.asdf',
+                ('3', 'coadd'): mosaic + r'_coadd\.asdf',
+                ('4', 'cat'): '(?:' + exposure + '|' + mosaic + r')_cat\.parquet'}
+    pattern = patterns.get((f.get('level'), f.get('kind')))
+    match = pattern and re.fullmatch(pattern, name)
+    if not match:
+        return None
+    program = int(next(g for g in match.groups() if g))
+    if program:
+        return f"roman/public/{program}/L{f['level']}/{name}"
+
+
+def listed_object(session, key, size, prior):
+    from xml.etree import ElementTree as ET
+    params = {'list-type': '2', 'prefix': key, 'max-keys': 2}
+    with session.get(PUBLIC_BUCKET, params=params, stream=True, timeout=(8, 20),
+                     allow_redirects=False) as response:
+        check_status(response, 200)
+        raw = response.raw.read(65537)
+    require(len(raw) <= 65536 and b'<!' not in raw, 'Invalid public listing')
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        raise Invalid('Malformed public listing') from None
+    items = root.findall('{*}Contents')
+    require(root.findtext('{*}Name') == 'stpubdata' and root.findtext('{*}Prefix') == key and
+            root.findtext('{*}IsTruncated') == 'false' and len(items) == 1 and
+            items[0].findtext('{*}Key') == key, 'Missing or ambiguous public object')
+    tag = items[0].findtext('{*}ETag') or ''
+    require(items[0].findtext('{*}Size') == str(size) and
+            re.fullmatch(r'"[0-9a-f]{32}(?:-[0-9]+)?"', tag) and
+            (not prior or prior == tag), 'Public size or ETag mismatch')
+    return PUBLIC_BUCKET + key, tag
+
+
+def resolve_public(session, f, prior=None):
+    """Only switch on a transient MAST resolution failure, never on a data GET."""
+    from requests import exceptions as net
+    try:
+        return product_url(session, f), prior, 'MAST'
+    except (Transient, net.ConnectionError, net.Timeout, ConnectionError, TimeoutError) as exc:
+        key = public_key(f)
+        if not key or isinstance(exc, (net.SSLError, net.ProxyError)) or (isinstance(exc, Transient) and exc.args == ('HTTP 429',)):
+            raise
+    try:
+        url, tag = listed_object(session, key, f['size'], prior)
+        return url, tag, 'public S3 fallback'
+    except Transient as exc:
+        raise Transient(f'public listing: {exc}') from None
+    except Invalid as exc:
+        raise Invalid(f'public listing: {exc}') from None
+    except Exception as exc:
+        retryable = isinstance(exc, (net.ConnectionError, net.Timeout, ConnectionError, TimeoutError))
+        error = Transient if retryable and not isinstance(exc, (net.SSLError, net.ProxyError)) else Invalid
+        raise error('public listing: ' + failure_detail(exc)) from None
+
+
 def amount(n):
     if n is None:
         return 'unknown'
@@ -425,6 +497,7 @@ class Progress:
         self.width = 0
         self.samples = deque()
         self.speed = '--/s'
+        self.route = 'MAST'
         self.last = time.monotonic()
         # Keep the full name on a fixed line; only redraw ASCII counters.
         self.compact = (self.tty and os.environ.get('TERM', '') not in ('', 'dumb')
@@ -434,7 +507,8 @@ class Progress:
     def counters(self, n):
         done = self.other + n
         return (f'File {amount(n)}/{amount(self.size)} {n*100/self.size:.1f}% | '
-                f'Total {amount(done)}/{amount(self.total)} {done*100/self.total:.1f}% | {self.speed}')
+                f'Total {amount(done)}/{amount(self.total)} {done*100/self.total:.1f}% | {self.speed}'
+                + (' S3' if self.route != 'MAST' else ''))
 
     def update(self, n):
         now = time.monotonic()
@@ -458,7 +532,8 @@ class Progress:
         line = self.counters(n)
         if len(line) > limit:
             line = (f'File {n*100/self.size:.1f}% | Total {amount(self.other+n)}/{amount(self.total)} '
-                    f'{(self.other+n)*100/self.total:.1f}% | {self.speed}')
+                    f'{(self.other+n)*100/self.total:.1f}% | {self.speed}'
+                    + (' S3' if self.route != 'MAST' else ''))
         if len(line) > limit:
             line = f'F:{n*100//self.size}% T:{(self.other+n)*100//self.total}% {self.speed}'
         line = line[:limit]
@@ -506,7 +581,7 @@ def transfer(session, f, path, progress=None):
                 return transfer_once(session, f, path, part, state, progress)
             except Transient as exc:
                 if attempt == len(BACKOFF):
-                    raise Invalid(f"#{f['id']} {exc}; retries exhausted; rerun to resume") from None
+                    raise Exhausted(f"#{f['id']} {exc}; retries exhausted; rerun to resume") from None
                 delay = BACKOFF[attempt]
                 if progress:
                     progress.retry()
@@ -525,10 +600,12 @@ def transfer_once(session, f, path, part, state, progress):
         size = f['size']
         if n < size:
             headers = {'Range': f'bytes={n}-{size-1}', 'Accept-Encoding': 'identity'}
-            if meta:
-                headers['If-Match'] = meta['etag']
             stage = 'resolve'
-            url = product_url(session, f)
+            url, expected_tag, route = resolve_public(session, f, meta.get('etag'))
+            if expected_tag:
+                headers['If-Match'] = expected_tag
+            if progress:
+                progress.route = route
             stage = 'range'
             with session.get(url, stream=True, headers=headers,
                              timeout=(8, 90), allow_redirects=False) as r:
@@ -537,7 +614,7 @@ def transfer_once(session, f, path, part, state, progress):
                 tag = h.get('ETag', '')
                 require(h.get('Content-Range') == f'bytes {n}-{size-1}/{size}' and
                         h.get('Content-Length') == str(size-n) and h.get('Content-Encoding', 'identity') == 'identity' and
-                        re.fullmatch(r'"[A-Za-z0-9._-]+"', tag) and tag == meta.get('etag', tag),
+                        re.fullmatch(r'"[A-Za-z0-9._-]+"', tag) and (not expected_tag or tag == expected_tag),
                         'Range, size or ETag mismatch')
                 stage = 'checkpoint'
                 expected = h.get('x-amz-meta-content-md5') or tag.strip('"')
@@ -620,6 +697,7 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     for key, convert in [('level', str.upper), ('kind', str.lower), ('filters', str.upper), ('ids', int)]:
         p.add_argument('--' + key, nargs='+', type=convert, action='extend')
     p.add_argument('--out', type=Path, default=Path('data'))
+    p.add_argument('--keep-going', action='store_true', help='Continue after exhausted transient retries; still exit nonzero')
     p.add_argument('--all', action='store_true', help='Confirm transfer of every listed product')
     display = p.add_mutually_exclusive_group()
     display.add_argument('--verbose', action='store_true', help='Show source statistics and individual inventory rows')
@@ -641,6 +719,8 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     p.add_argument('--matches', type=Path, help='All nearby pairs CSV')
     p.add_argument('--radius', type=float, default=1., help='Match radius in arcsec')
     a = p.parse_args(argv)
+    if a.keep_going and not a.download:
+        p.error("--keep-going requires --download")
     if a.check_origin and (not a.manifest or not a.ids or a.batch):
         p.error('--check-origin requires --manifest and --ids')
     if a.batch:
@@ -683,12 +763,15 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
         export_views(a, jobs, m)
         total = received = ready = unknown = errors = 0
         pending = []
+        probes = []
         for f, path in jobs:
             size = f['size']
             total += size or 0
             unknown += size is None
             try:
-                status, n, _ = inspect(f, path)
+                status, n, meta = inspect(f, path)
+                if a.check_origin:
+                    probes.append((f, n, meta.get('etag')))
             except (OSError, ValueError, KeyError, TypeError):
                 status, n = 'unsafe or unverified cache', 0
                 errors += 1
@@ -715,26 +798,49 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
         if a.check_origin:
             require(jobs, 'No matching files')
             with coord.public_session() as session:
-                for f, _ in jobs:
+                for f, offset, previous in probes:
                     print('Checking ID', f['id'])
-                    checked = urlsplit(product_url(session, f))
-                    print('Accepted HTTPS origin:', checked.hostname, 'filename matches; no file requested')
+                    url, tag, route = resolve_public(session, f, previous)
+                    if route != 'MAST':
+                        size = f['size']
+                        start = offset if offset < size else 0
+                        headers = {'Range': f'bytes={start}-{size-1}', 'If-Match': tag}
+                        with session.head(url, headers=headers, timeout=(8, 20), allow_redirects=False) as r:
+                            check_status(r, 206)
+                            require(r.headers.get('ETag') == tag and
+                                    r.headers.get('Content-Length') == str(size-start) and
+                                    r.headers.get('Content-Range') == f'bytes {start}-{size-1}/{size}',
+                                    'Public HEAD range or version mismatch')
+                        route += f' (HEAD 206, offset {start})'
+                    print('Accepted HTTPS origin:', urlsplit(url).hostname, route,
+                          'filename matches; no file bytes requested')
         if a.download and pending:
+            failed = []
             with coord.public_session() as session:
                 for index, (f, path, offset) in enumerate(pending, 1):
-                    if a.legacy:
-                        print(f"#{f['id']} {transfer(session, f, path)}")
-                        continue
-                    progress = Progress(index, len(pending), f, received - offset, total)
+                    progress = None if a.legacy else Progress(index, len(pending), f, received - offset, total)
                     try:
                         status = transfer(session, f, path, progress)
+                    except Exhausted as exc:
+                        if not a.keep_going:
+                            raise
+                        failed.append(f['id'])
+                        received += inspect(f, path)[1] - offset
+                        print(str(exc), file=sys.stderr, flush=True)
+                        continue
                     finally:
-                        progress.clear()
+                        if progress:
+                            progress.clear()
+                    if a.legacy:
+                        print(f"#{f['id']} {status}")
+                        continue
                     received += f['size'] - offset
                     if progress.compact and not a.verbose:
                         print('\033[1A\r\033[2K', end='', flush=True)
                     else:
                         print(status, progress.counters(f['size']), flush=True)
+            if failed:
+                raise Invalid('Incomplete batch; retry IDs: ' + ', '.join(map(str, failed)))
             if not a.legacy:
                 print(f'Complete: {len(jobs)} files | {amount(total)} | {a.out}', flush=True)
         if not jobs and m.get('gaps'):raise Invalid('Incomplete inventory; coverage unresolved')

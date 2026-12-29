@@ -217,6 +217,70 @@ class Offline(unittest.TestCase):
         self.assertIn('Total 20 B/20 B', progress.counters(10))
         self.assertEqual(path.read_bytes(), b'#ASDF12345')
 
+    def test_archive_public_origin(self):
+        import requests
+        import roman_archive as a
+        name = 'r01234' + '0'*14 + '_0001_wfi07_f158_cal.asdf'
+        f = dict(id=1, access='PUBLIC', level='2', kind='cal', name=name,
+                 size=10, uri=a.coord.PREFIX+name)
+        key = 'roman/public/1234/L2/' + name
+        self.assertEqual(a.public_key(f), key)
+        for item in [dict(f,access='PRIVATE'),dict(f,level='1'),dict(f,uri='wrong'),dict(f,size=None)]:
+            self.assertIsNone(a.public_key(item))
+        for level, kind, suffix in [('3','coadd','coadd.asdf'),('4','cat','cat.parquet')]:
+            other = 'r01234_p_v00000000000001_001m01x01y01_f158_' + suffix
+            item = dict(f, level=level,kind=kind,name=other,uri=a.coord.PREFIX+other)
+            self.assertEqual(a.public_key(item), 'roman/public/1234/L'+level+'/'+other)
+        s = MagicMock()
+        for error in [a.Invalid('HTTP 403'), a.Invalid('HTTP 401'), a.Invalid('HTTP 404'),
+                      a.Transient('HTTP 429'), requests.exceptions.SSLError(), requests.exceptions.ProxyError()]:
+            with patch.object(a,'product_url',side_effect=error), self.assertRaises(type(error)):
+                a.resolve_public(s, f)
+        s.get.assert_not_called()
+        r = s.get.return_value.__enter__.return_value
+        r.status_code = 200
+        tag = '"'+hashlib.md5(b'#ASDF12345').hexdigest()+'"'
+        xml = (f'<ListBucketResult xmlns="urn:test"><Name>stpubdata</Name><Prefix>{key}</Prefix>'
+               f'<IsTruncated>false</IsTruncated><Contents><Key>{key}</Key><Size>10</Size>'
+               f'<ETag>{tag}</ETag></Contents></ListBucketResult>').encode()
+        with patch.object(a,'product_url',side_effect=requests.ConnectionError('private')):
+            for bad in [b'bad', xml.replace(b'false',b'true'), xml.replace(b'10</Size>',b'11</Size>'),
+                        xml.replace(b'</Key>',b'.other</Key>')]:
+                r.raw.read.return_value = bad
+                with self.assertRaises(a.Invalid):a.resolve_public(s,f)
+            r.raw.read.return_value = xml
+            with self.assertRaises(a.Invalid):a.resolve_public(s,f,'"changed"')
+            self.assertEqual(a.resolve_public(s,f,tag)[:2], (a.PUBLIC_BUCKET+key,tag))
+            path = self.cwd.resolve()/name
+            part,state,_ = a.paths(path)
+            part.write_bytes(b'#ASDF')
+            a.checkpoint(state,dict(identity=a.identity(f),bytes=5,etag=tag,verified=False,
+                                    sha256=hashlib.sha256(b'#ASDF').hexdigest(),md5=tag.strip('"')))
+            obj = MagicMock(status_code=206)
+            obj.__enter__.return_value = obj
+            obj.headers={'ETag':tag,'Content-Range':'bytes 5-9/10','Content-Length':'5'}
+            obj.iter_content.return_value = [b'12345']
+            s.get.side_effect=[s.get.return_value,obj]
+            self.assertEqual(a.transfer(s,f,path),'verified')
+            self.assertEqual(s.get.call_args.kwargs['headers']['If-Match'],tag)
+            self.assertEqual(s.get.call_args.kwargs['headers']['Range'],'bytes=5-9')
+            self.assertEqual(path.read_bytes(),b'#ASDF12345')
+
+    def test_archive_batch_incomplete(self):
+        import roman_archive as a
+        files=[dict(name=n,uri=a.coord.PREFIX+n,size=10,level='2',kind='cal',parents=['p'],
+                    access='PUBLIC') for n in ('a.asdf','b.asdf')]
+        path=self.cwd/'list.json'
+        a.save(a.freeze(dict(schema=1,parents={'p':{'band':'F158'}},files=files)),path)
+        args=['--manifest',str(path),'--out',str(self.cwd.resolve()),'--all','--download','--keep-going']
+        for exc,count in [(a.Exhausted('temporary'),2),(a.Invalid('HTTP 403'),1)]:
+            with patch.object(a,'transfer',side_effect=[exc,'verified']) as send, \
+                 patch('sys.stdout',io.StringIO()) as out, patch('sys.stderr',io.StringIO()) as err:
+                self.assertNotEqual(a.main(args),0)
+                self.assertEqual(send.call_count,count)
+                self.assertNotIn('Complete:',out.getvalue())
+                if count==2:self.assertIn('retry IDs: 1',err.getvalue())
+
     def test_archive_retry_limits(self):
         import requests
         import roman_archive as archive
