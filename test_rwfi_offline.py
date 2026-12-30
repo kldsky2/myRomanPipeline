@@ -419,6 +419,22 @@ class Offline(unittest.TestCase):
         for ra,dec in [(360,0),(0,-91),(float('nan'),0)]:
             with self.assertRaises(ValueError):coord.validate(ra,dec)
 
+    def test_mosaic_policy(self):
+        from types import SimpleNamespace
+        stage = load(MOSAIC)
+        m = SimpleNamespace(data=np.array([1.,2,3,4,np.nan,5]), err=np.array([1.,1,1,1,1,0]),
+                            dq=np.array([0,1,2,0,0,0]),dq2=np.array([0,0,0,1,0,0]))
+        self.assertEqual(stage._mosaic_bad(m,'strict').tolist(), [False,True,True,True,True,True])
+        # The resampler itself rejects bit 1 in official mode.
+        bad = stage._mosaic_bad(m,'official') | ((m.dq & 1)!=0)
+        self.assertEqual(bad.tolist(), [False,True,False,False,True,True])
+        cfg=dict(ra=0,dec=0,files=[],l3_files=[],version='test',scale=.22,no_l3=True,
+                 script='be98909d47ce362b456c10aa7ea578543091a332320c37500c17e653270eb0de')
+        (self.cwd/'config.json').write_text(json.dumps(cfg))
+        stage.prepare_output(self.cwd, dict(cfg,script='new',dq_policy='strict'),True)
+        with self.assertRaisesRegex(ValueError,'dq_policy'):
+            stage.prepare_output(self.cwd, dict(cfg,script='new',dq_policy='official'),True)
+
     def test_mosaic_help(self):
         self.assertIn('--no-l3', self.cli(MOSAIC, 0, '--help'))
 

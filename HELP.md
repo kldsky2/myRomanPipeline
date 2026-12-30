@@ -76,6 +76,16 @@ C000056,B
 
 Names are display labels (short ASCII, up to 20 characters), never paths. Explicit IDs override --limit in input order. Missing or duplicate IDs fail. New plots_* directories contain Selected.pdf, the ordered atlases and sources/ID/{Field,MultiBand,Exposure,SED,Lightcurve,PSF}.pdf plus Photometry.csv and SED.csv. Positions and ratio summaries retain full-field context. Native field cutout vs registered zoom; purple indicates invalid pixels. Exposure images include flagged frames; only OK CrowdScope rows contribute to means, one per exposure. SED uses inverse variance, finite-template fluxes, formal errors only; light curves use exposure start or explicitly labeled index for legacy caches. PSF displays strict reference pairs when available. In all mode the long CSV repeats each CrowdScope measurement across reference blocks; do not average duplicate rows.
 
+## Pixel quality policies
+
+`--dq-policy strict` is the default. Do not mix runs with different masks. Use a new output per policy; `--plot-only` cannot change the mask.
+
+- `mosaic --dq-policy official` uses the RomanCal resampler `~DO_NOT_USE` bit rule, not a blanket DQ/DQ2 veto. Finite science, positive finite ERR and exposure-time weighting still apply. This does not reproduce the entire archive recipe. Strict mode excludes all nonzero DQ/DQ2.
+- `phot --method crowdscope --dq-policy official` audits the DNU-clear candidate count but keeps strict precision vetoes. It does **not** run the official source catalog step. The fitted mask is identical to strict.
+- `phot --method crowdscope --dq-policy adaptive` is an experimental sensitivity check. Only WARM alone with zero DQ2 gets a quarter of inverse-variance weight. This factor is not a calibrated correction. Saturated and DO_NOT_USE pixels stay excluded. PSF training and background estimation stay strict. See `summary.json` and `crowdscope/crowd_frames.csv` for per-exposure counts.
+
+With `--diagnostics`, `figures/diagnostic_*` separates finite original SCI, DQ classes, full model including sky, masked residual and residual/ERR (not detection significance). Predictions on masked pixels are not observations. Older caches without SCI are labelled as masked. A residual rejection (limit 5) writes unofficial plots and reasons under `crowdscope/rejected_diagnostics/` unless `--no-figures`; this is still a failed run. CG reaching 150 iterations can restart once with unchanged tolerance and an explicit residual check.
+
 ## Select a photometry method
 
 Run `python ~/myRomanPipeline/roman.py phot RA DEC --method METHOD --radius 3 --out NEW_DIR`.

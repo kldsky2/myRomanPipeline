@@ -12,9 +12,11 @@ import asdf
 import numpy as np
 import pandas as pd
 import roman_datamodels  # noqa: F401 - register ASDF extensions
+from roman_datamodels.dqflags import pixel
 from astropy.coordinates import SkyCoord
 from scipy import ndimage as nd, sparse as sp
 from scipy.interpolate import RegularGridInterpolator
+from scipy.linalg import norm
 from scipy.sparse.linalg import cg
 from scipy.spatial import cKDTree
 
@@ -137,7 +139,29 @@ def _mesh(data, valid):
         tuple(np.meshgrid(*[np.clip(np.arange(n), a[0], a[-1]) for n, a in zip((h, w), nodes)], indexing='ij')))
 
 
-def _prepare(a, path, center, radius, ref, options=None, destination=None):
+def _pixels(sci, err, dq, dq2, policy):
+    if policy not in ('strict', 'official', 'adaptive'):
+        raise ValueError('Unknown CrowdScope DQ policy')
+    numeric = np.isfinite(sci+err) & (err > 0)
+    # Reference only: no claim that DNU-clear alone suffices for PSF work.
+    candidate = numeric & ((dq & int(pixel.DO_NOT_USE)) == 0)
+    clean = candidate & (dq == 0) & (dq2 == 0)
+    warm = candidate & (dq == int(pixel.WARM)) & (dq2 == 0)
+    extra = warm & (policy == 'adaptive')
+    valid = clean | extra
+    proposed = candidate if policy == 'official' else valid
+    weight = np.where(valid, np.where(valid, err, 1.)**-2, 0.)
+    weight[extra] *= .25
+    counts = dict(dq_policy=policy, pixels=sci.size, numeric_pixels=int(numeric.sum()),
+                  dnu_clear_numeric=int(candidate.sum()), dq2_flagged=int((dq2 != 0).sum()),
+                  policy_candidates=int(proposed.sum()), safety_vetoes=int((proposed & ~valid).sum()),
+                  strict_pixels=int(clean.sum()), warm_eligible=int(warm.sum()),
+                  downweighted=int(extra.sum()), fit_pixels=int(valid.sum()),
+                  rejected_pixels=int((~valid).sum()))
+    return valid, weight, counts
+
+
+def _prepare(a, path, center, radius, ref, options=None, destination=None, dq_policy='strict'):
     t = a.meta
     band = str(t.instrument.optical_element)
     if (t.exposure.type != 'WFI_IMAGE' or not band.startswith('F') or
@@ -157,7 +181,8 @@ def _prepare(a, path, center, radius, ref, options=None, destination=None):
     lo = np.maximum(c-850, 0)
     sl = np.s_[lo[1]:c[1]+851, lo[0]:c[0]+851]
     im, err = [np.array(q[sl], dtype=float) for q in (a.data, a.err)]
-    good = (a.dq[sl] == 0) & (a.dq2[sl] == 0) & np.isfinite(im+err) & (err > 0)
+    dq, dq2 = np.asarray(a.dq[sl]), np.asarray(a.dq2[sl])
+    good = (dq == 0) & (dq2 == 0) & np.isfinite(im+err) & (err > 0)
     if good.mean() < .3:
         raise ValueError('Insufficient usable detector pixels')
     refs={} if options else None
@@ -179,14 +204,15 @@ def _prepare(a, path, center, radius, ref, options=None, destination=None):
     start = np.maximum(c-half, 0)
     x, y = start-lo
     cut = np.s_[y:c[1]+half+1-lo[1], x:c[0]+half+1-lo[0]]
-    valid = good[cut].copy()
+    sci, e, dq, dq2 = (plane[cut].copy() for plane in (im, err, dq, dq2))
+    valid, weight, counts = _pixels(sci, e, dq, dq2, dq_policy)
     if valid.mean() < .45:
         raise ValueError('Less than 45 percent usable cutout')
-    data = np.where(valid, im[cut], 0.)
-    weight = np.where(valid, np.where(valid, err[cut], 1.)**-2, 0.)
+    data = np.where(valid, sci, 0.)  # numerical workspace only
     f = SimpleNamespace(name=path.name, band=band, conv=conv, shift=shift, start=start,
                         ps=ps, data=data, w=weight, valid=valid, sky=sky+shift,
-                        e=err[cut].copy(), time=str(t.exposure.start_time))
+                        sci=sci, dq=dq, dq2=dq2, dq_counts=counts, clean=good[cut].copy(),
+                        e=e, time=str(t.exposure.start_time))
     # Fit the inverse WCS locally and test it on independent interleaved nodes.
     for n in (13, 12):
         nodes = np.linspace(-half, half, n)
@@ -208,12 +234,12 @@ def _prepare(a, path, center, radius, ref, options=None, destination=None):
     f.core = valid & (np.hypot(xx-cx, yy-cy)*np.rad2deg(np.sqrt(area))*3600 <= radius+.65)
     if f.core.sum() < 40:
         raise ValueError('Too few usable inner pixels')
-    f.bg = _mesh(data, valid)
+    f.bg = _mesh(data, f.clean)
     f.model = np.zeros_like(data)
     f.audit = dict(file=f.name, band=band, psf_stars=nstar, matches=nm, median_arcsec=scatter,
                    east_arcsec=shift[0], north_arcsec=shift[1], valid_fraction=valid.mean(),
                    max_wcs_pix=defect, conversion_megajanskys=conv, center_sr=area,
-                   nominal_sr=t.photometry.get('pixel_area'), template_radius_pix=4.5)
+                   nominal_sr=t.photometry.get('pixel_area'), template_radius_pix=4.5, **counts)
     return f
 
 
@@ -229,8 +255,32 @@ def _stamp(f, p):
 
 
 def _noise(f):
-    z = (f.data-f.bg-f.model)[f.core]*np.sqrt(f.w[f.core])
+    # Keep the rejection statistic on native ERR, independent of soft fit weights.
+    residual = (f.data-f.bg-f.model)[f.core]
+    z = residual / f.e[f.core] if f.dq_counts['downweighted'] else residual*np.sqrt(f.w[f.core])
     return max(1., 1.4826*np.median(abs(z-np.median(z))))
+
+
+def _solve_normal(C, target, name):
+    rtol = 1e-7
+    beta, status = cg(C, target, rtol=rtol, maxiter=150)
+    if status == 0 and np.isfinite(beta).all():
+        return beta
+    if status != 150 or not np.isfinite(beta).all():
+        raise ValueError(f'{name}: sparse fit failed (CG {status})')
+
+    # Restart once from the last iterate, recomputing the residual. CG keeps
+    # only O(n) extra storage, without sparse factorization fill-in.
+    beta, retry = cg(C, target, x0=beta, rtol=rtol, maxiter=1500)
+    rhs = norm(target, check_finite=False)
+    rel = np.inf
+    if np.isfinite(beta).all() and np.isfinite(rhs) and rhs > 0:
+        rel = norm(target - C @ beta, check_finite=False) / rhs
+    detail = f'CG 150, restart {retry}, relres={rel:.6e}'
+    if retry != 0 or not np.isfinite(rel) or rel > rtol:
+        raise ValueError(f'{name}: sparse fit failed ({detail})')
+    print(f'{name}: sparse fit recovered ({detail})', flush=True)
+    return beta
 
 
 def _solve(f, p, move=False):
@@ -243,9 +293,7 @@ def _solve(f, p, move=False):
     C = (D @ H @ D).tocsr()
     C.setdiag(1.0000001)
     target = inv*(A.T @ (w*(f.data-f.bg).ravel()))
-    beta, status = cg(C, target, rtol=1e-7, maxiter=150)
-    if status or not np.isfinite(beta).all():
-        raise ValueError(f'{f.name}: sparse fit failed (CG {status})')
+    beta = _solve_normal(C, target, f.name)
     flux = beta*inv
     f.model = (A @ flux).reshape(f.data.shape)
     sig = _noise(f)
@@ -354,7 +402,7 @@ def _search(frames, radius, out):
             p += np.clip(.75*num/(den+1e-20), -.02, .02)
             p = _unique(p, den.sum(1), .095)
         for f in frames:
-            f.bg = _mesh(f.data-f.model, f.valid)
+            f.bg = _mesh(f.data-f.model, f.clean)
             _solve(f, p)
         strength = np.zeros(len(p))
         for band in {f.band for f in frames}:
@@ -380,7 +428,114 @@ def _search(frames, radius, out):
     return p
 
 
-def run(paths, ra, dec, radius, out, options=None):
+NOISE_LIMIT = 5.
+
+
+def _diagnostic_figure(name, obs, model, valid, sigma, status, residual_only=False, *,
+                       sci=None, background=None, dq=None, dq2=None, err=None, dq_policy='unknown'):
+    from matplotlib.figure import Figure
+    from matplotlib.colors import ListedColormap
+    from matplotlib.patches import Patch
+
+    raw = sci is not None and background is not None
+    original = sci if raw else np.where(valid, obs, np.nan)
+    prediction = model + background if raw else model
+    mask = valid & np.isfinite(original) & np.isfinite(prediction)
+    residual = np.where(mask, original - prediction, np.nan)
+    norm = np.full_like(residual, np.nan)
+    if err is not None:
+        np.divide(residual, err, out=norm, where=mask & np.isfinite(err) & (err > 0))
+    finite = original[np.isfinite(original)]
+    lo, hi = np.percentile(finite, [1, 99.7]) if finite.size else (0., 1.)
+    if hi <= lo:
+        hi = lo + 1.
+
+    def span(a):
+        v = abs(a[np.isfinite(a)])
+        return (np.percentile(v, 99) or 1.) if v.size else 1.
+
+    r, n = span(residual), span(norm)
+    labels = ['Used', 'Used WARM (1/4)', 'Excluded', 'DQ2', 'Invalid SCI/ERR', 'DNU', 'Saturated']
+    colors = ['#184b46', '#65e3ad', '#9858ce', '#4f93ee', '#aaaaaa', '#ffb52d', '#d53147']
+    classes = np.where(valid, 0, 2)
+    flags = dq is not None and dq2 is not None
+    if flags:
+        classes[valid & (dq == int(pixel.WARM))] = 1
+        classes[dq2 != 0] = 3
+        if err is not None and raw:
+            classes[~np.isfinite(sci) | ~np.isfinite(err) | (err <= 0)] = 4
+        classes[(dq & int(pixel.DO_NOT_USE)) != 0] = 5
+        classes[(dq & int(pixel.SATURATED)) != 0] = 6
+    panels = [('Original' if raw else 'Legacy: masked Obs (sky removed)', original, 'gray', lo, hi),
+              ('DQ mask' if flags else 'Legacy: DQ unavailable', classes, ListedColormap(colors), -.5, 6.5),
+              ('Model (sources + sky)' if raw else 'Model (sources only)', prediction, 'gray', lo, hi),
+              ('Residual', residual, 'RdBu_r', -r, r),
+              ('Normalized residual' if err is not None else 'ERR unavailable', norm, 'RdBu_r', -n, n)]
+    if residual_only:
+        panels = panels[3:4]
+    fig = Figure(figsize=(6, 5) if residual_only else (16, 4.5))
+    fig.subplots_adjust(left=.015, right=.985, bottom=.18, top=.80, wspace=.045)
+    noise = 'unavailable' if sigma is None else f'{sigma:.8g} / limit {NOISE_LIMIT:g}'
+    note = '' if raw else ' | Raw SCI unavailable (legacy view)'
+    fig.suptitle(f'UNOFFICIAL  |  {status}  |  {Path(name).stem}\n'
+                 f'Residual noise scale: {noise} | DQ policy: {dq_policy}{note}', fontsize=9)
+    if not residual_only:
+        fig.legend(handles=[Patch(color=colors[i], label=labels[i]) for i in np.unique(classes)],
+                   loc='lower center', ncol=len(labels), frameon=False, fontsize=9)
+    for ax, (label, image, cmap, low, high) in zip(fig.subplots(1, len(panels), squeeze=False)[0], panels):
+        ax.imshow(image, origin='lower', interpolation='nearest', cmap=cmap, vmin=low, vmax=high)
+        ax.set_facecolor('#878e93')
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.set_title(label, fontsize=9, pad=3)
+        unit = 'Residual / ERR (unitless)' if image is norm else 'DN/s'
+        ax.set_xlabel(f'{valid.sum()} / {valid.size} used' if image is classes else
+                      f'{low:.3g} to {high:.3g} {unit}', fontsize=8)
+    return fig
+
+
+def _check_residuals(frames, out, options):
+    reasons = {}
+    for f in frames:
+        if not np.isfinite(f.sigma) or f.sigma > NOISE_LIMIT:
+            reasons[f.name] = f'unacceptable residual noise scale {f.sigma} (limit {NOISE_LIMIT:g})'
+        if not np.isfinite(f.model).all():
+            reasons[f.name] = (reasons.get(f.name, '') + '; non-finite model').lstrip('; ')
+    if not reasons:
+        return
+    message = '; '.join(f'{name}: {reason}' for name, reason in reasons.items())
+    if (options or {}).get('tables_only'):
+        raise ValueError(message)
+
+    folder = out/'rejected_diagnostics'
+    try:
+        folder.mkdir()
+        (folder/'FAILED.txt').write_text('UNOFFICIAL - run rejected\n' + message + '\n', encoding='utf-8')
+    except OSError as exc:
+        raise ValueError(f'{message}; cannot initialize diagnostics: {exc}') from exc
+    errors = []
+    for f in frames:
+        failed = f.name in reasons
+        status = 'FAILED FRAME' if failed else 'REJECTED RUN'
+        for residual_only in ([False, True] if failed else [False]):
+            path = folder/(Path(f.name).stem + ('_failed_residual.png' if residual_only else '.pdf'))
+            try:
+                fig = _diagnostic_figure(f.name, f.data-f.bg, f.model, f.valid, f.sigma,
+                                         status, residual_only, sci=getattr(f, 'sci', None), background=f.bg,
+                                         dq=getattr(f, 'dq', None), dq2=getattr(f, 'dq2', None),
+                                         err=getattr(f, 'e', None),
+                                         dq_policy=getattr(f, 'dq_counts', {}).get('dq_policy', 'unknown'))
+                fig.savefig(path, dpi=150)
+                fig.clear()
+            except Exception as exc:
+                # A broken plot must not hide the rejection or skip later frames.
+                errors.append(f'{path.name}: {exc}')
+    if errors:
+        message += '; diagnostic errors: ' + '; '.join(errors)
+    raise ValueError(message)
+
+
+def run(paths, ra, dec, radius, out, options=None, *, dq_policy='strict', tables_only=False, dq_counts=None):
     """Fit a common sky list, with independent native-frame amplitudes.
 
     Center in decimal degrees, radius in arcseconds. Input paths must be
@@ -403,23 +558,26 @@ def run(paths, ra, dec, radius, out, options=None):
     for path in paths:
         try:
             with asdf.open(path, mode='r') as h:
-                f = _prepare(h['roman'], path, center, radius, frames[0].sky if frames else None, options, out)
+                f = _prepare(h['roman'], path, center, radius, frames[0].sky if frames else None,
+                             options, out, dq_policy)
         except Exception as exc:
             raise ValueError(f'{path.name}: {exc}') from exc
         frames.append(f)
+        if dq_counts is not None:
+            dq_counts.append(dict(file=f.name, **f.dq_counts))
     pd.DataFrame([f.audit for f in frames]).to_csv(out/'crowd_frames.csv', index=False)
     p = _search(frames, radius, out)
     sky = center.spherical_offsets_by(p[:, 0]/3600*center.ra.unit, p[:, 1]/3600*center.dec.unit)
     use = center.separation(sky).arcsec <= radius
     if not use.any():
         raise ValueError('No retained sources within aperture')
+    _check_residuals(frames, out, {'tables_only': True} if tables_only else options)
     ids = np.arange(1, use.sum()+1)
     tables = []
     for f in frames:
         obs = np.where(f.valid, f.data-f.bg, np.nan)
-        if not np.isfinite(f.model).all() or not np.isfinite(f.sigma) or f.sigma > 5:
-            raise ValueError(f'{f.name}: unacceptable residual noise scale {f.sigma}')
         np.savez(out/(Path(f.name).stem+'.npz'), obs=obs, model=f.model, valid=f.valid,
+                 sci=f.sci, dq=f.dq, dq2=f.dq2, sigma=f.sigma, weight=f.w, **f.dq_counts,
                  x0=f.start[0], y0=f.start[1], background=f.bg, psf=f.ps, core=f.core,
                  coef=f.coef, shift=f.shift, err=f.e, conv=f.conv, start_time=f.time)
         tables.append(pd.DataFrame(dict(source_id=ids, ra=sky.ra.deg[use], dec=sky.dec.deg[use],

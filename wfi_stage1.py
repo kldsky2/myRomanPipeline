@@ -132,7 +132,19 @@ def _official_coverage(context, weight, n):
     return count
 
 
-def official_band(paths, work):
+def _mosaic_bad(model, policy):
+    """Extra masks only. RomanCal applies good_bits to the original DQ bits."""
+    if policy not in ('strict', 'official'):
+        raise ValueError('Unknown mosaic DQ policy')
+    bad = ~np.isfinite(model.data) | ~np.isfinite(model.err) | (model.err <= 0)
+    if policy == 'strict':
+        bad |= model.dq != 0
+        if getattr(model, 'dq2', None) is not None:
+            bad |= model.dq2 != 0
+    return bad
+
+
+def official_band(paths, work, dq_policy='strict'):
     """Custom Roman mosaic. Caller owns returned arrays/GWCS and product serialization."""
     import json
     from contextlib import ExitStack
@@ -146,7 +158,7 @@ def official_band(paths, work):
     if not work.is_dir() or any(work.iterdir()):
         raise ValueError('Expected an empty work directory')
     opts = dict(resample_on_skycell=False, in_memory=True, weight_type='exptime', kernel='square',
-                pixfrac=1.0, fillval='NAN', good_bits='0', pixmap_stepsize=1, output_wcs=str((work.parent/'grid.asdf').resolve()))
+                pixfrac=1.0, fillval='NAN', good_bits=('0' if dq_policy=='strict' else '~DO_NOT_USE'), pixmap_stepsize=1, output_wcs=str((work.parent/'grid.asdf').resolve()))
     with ExitStack() as stack:
         models, rows = _official_inputs(paths, stack)
         from romancal.pipeline import MosaicPipeline
@@ -155,8 +167,9 @@ def official_band(paths, work):
                 k=float(model.meta.photometry.conversion_megajanskys)
                 if not np.isfinite(k) or k<=0:raise ValueError('Invalid flux conversion')
                 row['conversion']=k
-            bad=(~np.isfinite(model.data))|(~np.isfinite(model.err))|(model.err<=0)|(model.dq!=0)
-            if getattr(model,'dq2',None) is not None: bad|=model.dq2!=0
+            bad = _mosaic_bad(model, dq_policy)
+            row['pre_mask_count'] = int(bad.sum())
+            row['dq_nonzero'] = int(np.count_nonzero(model.dq))
             for k in ('data','err','dq','var_rnoise','var_poisson','var_flat'):
                 if getattr(model,k,None) is not None and not np.asarray(model[k]).flags.writeable:model[k]=np.array(model[k],copy=True)
             model.dq[bad]|=np.uint32(1)
@@ -184,7 +197,7 @@ def official_band(paths, work):
                 options=opts, versions={k: version(k) for k in ('romancal','roman_datamodels','stcal','drizzle','gwcs')},
                 shape=list(data.shape), coverage='Drizzle context input bits; not seconds',
                 nexp_hist=np.bincount(nexp.ravel(), minlength=len(paths)+1).tolist(),
-                weighted_nonfinite=bad, center_roundtrip_px=err, dq_policy='strict DQ and DQ2; positive finite ERR')
+                weighted_nonfinite=bad, center_roundtrip_px=err, dq_policy=dq_policy, numeric_mask='finite SCI, positive finite ERR')
     with (work/'official_meta.json').open('x', encoding='utf8') as f:
         json.dump(meta, f, ensure_ascii=False, indent=2, allow_nan=False)
     return data, weight, nexp, wcs, meta
@@ -454,6 +467,7 @@ def compare(b,d,ref,out,tan,scale,rec,stem,label):
 # Released scripts whose input selection and Drizzle settings were checked
 # against this release. Unknown versions may be replotted but not resumed.
 COMPATIBLE_SCRIPTS = {
+    'be98909d47ce362b456c10aa7ea578543091a332320c37500c17e653270eb0de',
     'ae3c7b94475df0855c28b7fbeaeace16f543e5de50579693590e5c6f52056ffc',
     '6873531c954b0884ab4a2b296c5d67215bed34f4746514faffb381411a7e7ecf',
     '1fea16376b63be3a2617a9c69021878524a351a9f6850e53f8acd72834c53887',
@@ -488,6 +502,8 @@ def prepare_output(out, conf, resume, overwrite=False):
     from uuid import uuid4
     old = check_output(out, resume, overwrite)
     if resume:
+        if 'dq_policy' in conf and 'dq_policy' not in old and old['script'] in COMPATIBLE_SCRIPTS:
+            old['dq_policy'] = 'strict'
         mismatch = sorted(k for k in set(old)|set(conf) if old.get(k)!=conf.get(k))
         if mismatch == ['script'] and old['script'] in COMPATIBLE_SCRIPTS:
             print('Resuming a compatible earlier version; original config.json retained.')
@@ -533,6 +549,7 @@ Examples:
     p.add_argument('dec',type=coordinate_float,help='ICRS declination in decimal degrees (-90 to +90 inclusive).')
     p.add_argument('--filters',nargs='+',type=str.upper,help='Select one or more imaging filters, e.g. F158 F184 (default: all matching bands).')
     p.add_argument('--out',type=Path,help='New or empty directory, or a previous run for --resume, --plot-only or --overwrite.')
+    p.add_argument('--dq-policy', choices=('strict','official'), help='Default strict: zero DQ/DQ2. official: RomanCal ~DO_NOT_USE bit rule only, still finite SCI/positive ERR and exptime weights; not archive photometry.')
     p.add_argument('--l2',type=Path,metavar='DIR',help='Read local L2 *_cal.asdf images instead of querying MAST. With all-local L2, L3 comparison is off unless --l3 is given.')
     group=p.add_mutually_exclusive_group()
     group.add_argument('--l3',type=Path,metavar='DIR',help='Compare with local L3 *_coadd.asdf files instead of the MAST coadds normally sought for archive L2 inputs.')
@@ -550,7 +567,7 @@ Examples:
     import roman_coord as coord, sys
     out=(o.out or coord.output(ra,dec,'stage1')).absolute()
     if o.plot_only:
-        if o.filters or o.l2 or o.l3 or o.no_l3 or o.scale is not None:
+        if o.filters or o.l2 or o.l3 or o.no_l3 or o.scale is not None or o.dq_policy:
             p.error('--plot-only uses the saved scale and inputs. Use RA DEC, --out and optional RGB settings.')
         import matplotlib
         matplotlib.use('Agg')
@@ -560,6 +577,7 @@ Examples:
         except (ValueError,KeyError,OSError,TypeError) as exc:
             p.error(str(exc))
         return
+    o.dq_policy = o.dq_policy or 'strict'
     if o.scale is None:o.scale=.22
     if not .18<=o.scale<=.5:p.error('scale must be 0.18 to 0.50 arcsec/pixel')
     if not o.check:
@@ -587,7 +605,7 @@ Examples:
     if len({Path(f).name for f in coadds})!=len(coadds):p.error('Duplicate L3 products')
     missing=sorted(set(bands)-{band_of(f,3) for f in coadds})
     if missing:print('Skipping L3:',missing,'(disabled)' if o.no_l3 else '(no coverage)')
-    conf=dict(ra=ra,dec=dec,files=manifest(paths),l3_files=manifest(coadds),no_l3=o.no_l3,
+    conf=dict(ra=ra,dec=dec,files=manifest(paths),l3_files=manifest(coadds),no_l3=o.no_l3,dq_policy=o.dq_policy,
               scale=o.scale,version=romancal.__version__,script=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     try:prepare_output(out,conf,o.resume,o.overwrite)
     except (ValueError,OSError) as exc:p.error(str(exc))
@@ -601,13 +619,15 @@ Examples:
         print('Reuse' if dest.exists() else 'Drizzle', b, flush=True)
         if not dest.exists():
             import tempfile
-            work=Path(tempfile.mkdtemp(prefix=b+'_',dir=out));d,w,n,g,meta=official_band(files,work)
+            work=Path(tempfile.mkdtemp(prefix=b+'_',dir=out));d,w,n,g,meta=official_band(files,work,o.dq_policy)
             if d.shape!=shape or not np.allclose(g(*target),[ra,dec],atol=1e-7,rtol=0):raise ValueError('Wrong output WCS')
             d[(w<=0)|~np.isfinite(d)]=np.nan
-            h=tan.to_header();h['FILTER']=b;h['NINPUT']=len(files);h['PIXSCALE']=o.scale;h['HISTORY']='Flux, SkyMatch, Drizzle; strict DQ; outlier/catalog steps disabled'
+            h=tan.to_header();h['FILTER']=b;h['NINPUT']=len(files);h['PIXSCALE']=o.scale;h['DQPOLICY']=o.dq_policy;h['HISTORY']=f'Flux, SkyMatch, Drizzle; {o.dq_policy} DQ; outlier/catalog steps disabled'
             sci=fits.PrimaryHDU(d,header=h);sci.header['BUNIT']=meta['unit']
             put(dest,[sci,fits.ImageHDU(w,header=h,name='WEIGHT'),fits.ImageHDU(n,header=h,name='NEXP')]);del d,w,n,g,sci;gc.collect()
         from mosaic_replot import _read
+        if fits.getheader(dest).get('DQPOLICY', 'strict') != o.dq_policy:
+            raise ValueError('Mosaic DQ policy mismatch: '+b)
         _, _, (d,w,n) = _read(dest,b,(ra,dec),o.scale,(shape,tuple(target)),len(files))
         if not np.array_equal(n>0,w>0) or not np.array_equal(np.isfinite(d),n>0):
             raise ValueError('Inconsistent mosaic coverage: '+b)

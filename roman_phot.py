@@ -36,6 +36,11 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     p.add_argument('--plan',action='store_true',help='List input candidates only; do not fit or stage files')
     p.add_argument('--limit',type=int,default=20,help='Nearest CrowdScope sources in atlases; zero disables source pages only')
     p.add_argument('--no-figures',action='store_true',help='Write tables without rendering figures')
+    p.add_argument('--dq-policy',choices=('strict','official','adaptive'),help=(
+        'CrowdScope only, not mosaic/resampling or RomanCal catalog settings. Strict (default): '
+        'DQ=DQ2=0. Official: audit DO_NOT_USE-clear candidates, retaining strict precision vetoes '
+        '(including saturation). Experimental adaptive: also fit WARM alone at 1/4 weight. '
+        'All require finite SCI, positive finite ERR, zero DQ2 and strict PSF training.'))
     p.add_argument('--method','--mode',choices=['l4','official','crowdscope','all','dual'],default='dual',
                    help='l4: Parquet only; official: rerun RomanCal only; crowdscope: blind fit only; all: three separate branches; dual: legacy auto reference')
     p.add_argument('--plot-only',action='store_true',help='Rebuild reports under an existing --out, using its method and radius')
@@ -51,6 +56,9 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     p.add_argument('--psf-max-stars',type=int,help='Training star cap per exposure, 16..14000')
     p.add_argument('--psf-exclude',type=float,help='Central exclusion radius in detector pixels (default 90)')
     o=p.parse_args()
+    if o.dq_policy and (o.method in ('official','l4') or o.plot_only):
+        p.error('--dq-policy applies only to new CrowdScope fits')
+    o.dq_policy=o.dq_policy or 'strict'
     o.training=None
     if o.psf_audit or o.bright_check or any(v is not None for v in [o.psf_min_sn,o.psf_max_stars,o.psf_exclude]):
         if o.method in ('l4','official') or o.plot_only or o.plan:p.error('Training requires a new CrowdScope fit')
@@ -128,7 +136,10 @@ def execute(o,out,products,cache,summary):
         import phot_crowd
         print('Independent CrowdScope fit:',len(paths),'exposures',flush=True)
         summary['training']=o.training
-        crowd=phot_crowd.run(paths,o.ra,o.dec,o.radius,out/'crowdscope',options=o.training)
+        summary['dq_policy']=o.dq_policy
+        summary['dq_counts']=[]
+        crowd=phot_crowd.run(paths,o.ra,o.dec,o.radius,out/'crowdscope',options=o.training,
+                             dq_policy=o.dq_policy,tables_only=o.no_figures,dq_counts=summary['dq_counts'])
         crowd['source_id']=crowd.source_id.map(lambda k:f'C{int(k):06d}')
         if crowd.duplicated(['file','source_id']).any() or set(crowd.file)!=set(manifest.file):
             raise ValueError('Invalid CrowdScope exposure keys')

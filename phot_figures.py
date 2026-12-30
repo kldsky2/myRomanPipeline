@@ -106,9 +106,19 @@ def _five(folder,stem,sid,xy,obs,model,ref):
     _save(fig,folder/f'five_{sid}_{stem}')
 
 
+def _cached_diagnostic(z, name):
+    from phot_crowd import _diagnostic_figure
+    valid = np.isfinite(z['valid']) & (z['valid'] != 0)
+    return _diagnostic_figure(name, z['obs'], z['model'], valid, z.get('sigma'), 'CrowdScope',
+                              sci=z.get('sci'), background=z.get('background'), err=z.get('err'),
+                              dq=z.get('dq'), dq2=z.get('dq2'), dq_policy=str(z.get('dq_policy', 'unknown')))
+
+
 def _exposure(folder, entry, archive, rows, sources, stamps, circle, radius):
     name, band = entry['file'], entry['band']
     with np.load(archive, allow_pickle=False) as z:
+        _save(_cached_diagnostic(z, name), folder / ('diagnostic_' + archive.stem))
+        original = z.get('sci')
         valid = np.isfinite(z['valid']) & (z['valid'] != 0)
         obs, model = (np.where(valid & np.isfinite(z[k]), z[k], np.nan) for k in ('obs', 'model'))
         x0, y0 = z['x0'].item(), z['y0'].item()
@@ -130,17 +140,18 @@ def _exposure(folder, entry, archive, rows, sources, stamps, circle, radius):
     extent = x0-.5, x0+w-.5, y0-.5, y0+h-.5
     fig = Figure(figsize=(12, 6), layout='constrained')
     axes = fig.subplots(1, 2)
-    limits = _scale(obs)
-    for ax, title in zip(axes, ('Observed', 'Catalog positions')):
-        image = _image(ax, obs, extent, limits)
+    display = obs if original is None else original
+    limits = _scale(display)
+    for ax, title in zip(axes, ('Legacy masked Obs' if original is None else 'Original SCI', 'Catalog positions')):
+        image = _image(ax, display, extent, limits)
         ax.set(title=title, xlabel='Native X (pixel)', ylabel='Native Y (pixel)')
     ax.plot(*ring, color='#ffe16b', lw=1, label=f'Search radius: {radius:g} arcsec')
     ax.scatter(*official.T, s=52, marker='o', facecolors='none', edgecolors='#ff885e', label='Official')
     ax.scatter(*local.T, s=42, marker='+', color='#35e6eb', label='CrowdScope')
     ax.legend(loc='upper center', bbox_to_anchor=(.5, -.16), ncol=3, fontsize=9,
               facecolor='#303740', labelcolor='white', framealpha=1)
-    fig.colorbar(image, ax=list(axes), shrink=.75, label='Background-subtracted rate (DN/s)')
-    fig.suptitle(f'{band}  |  {name}\nNative L2 orientation (+Y up, +X right); gray-blue = masked')
+    fig.colorbar(image, ax=list(axes), shrink=.75, label=('Background-subtracted rate (DN/s)' if original is None else 'L2 rate (DN/s)'))
+    fig.suptitle(f'{band}  |  {name}\nNative L2 orientation (+Y up, +X right); gray-blue = unavailable; see diagnostic for fit mask')
     _save(fig, folder / ('exposure_' + archive.stem))
 
 
@@ -201,7 +212,7 @@ def _atlas(folder, rank, src, frames, best, by_file):
 def _comparison(folder, rows):
     pairs = defaultdict(list)
     for r in rows:
-        if r['strict'].strip().lower() not in ('true', '1', 'yes'):
+        if r.get('strict', '').strip().lower() not in ('true', '1', 'yes'):
             continue
         point = _num(r, 'psf_flux'), _num(r, 'flux_njy')
         if np.isfinite(point).all():
