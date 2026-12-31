@@ -1,8 +1,33 @@
-# Target-centred local difference imaging (RAP02 / RAP03)
+# Full-frame and target-centred local difference imaging (RAP02 / RAP03 / RAP04)
 
 These are analysis stages, not Roman product levels. All results are exploratory. For published RAPID products use [rapid](RAPID.md); the older aligned-FITS `difference RA DEC` command is unchanged.
 
 ## Start with the science question
+
+**No target coordinates?** Search the common sky of two local same-filter WFI L2 images, without any catalog or forced position:
+
+```sh
+conda activate roman_analysis
+python ~/soft/myRomanPipeline/roman.py difference search --pair A_cal.asdf B_cal.asdf --full-frame --out NEW
+open NEW/index.html
+```
+
+`search` alone defaults to an **exploratory Gaussian FWHM of 1.5 output pixels**, not an estimate from either exposure. Override with `--fwhm` (0.8–8). This template affects the signed flux and score, not the SFFT kernel width. Check `settings.fwhm_defaulted` in `run.json`. Never interpret the default as calibrated photometry. AB is B minus matched A; BA is the reverse, not an independent confirmation.
+
+- `--full-frame` excludes RA DEC, `--search-radius` and `--partial-forced`. Default `--scale 0.11` arcsec/pixel, `--size 513` (odd tile width 49–1025), `--half 2`, `--threshold 5`. Each frame is loaded once. Sample both native perimeters on one north-up ICRS TAN plane tangent at A's center. Tile the intersection of their bounding boxes, not a rectangular assumption of validity. Tile overlap is at least twice max(12, kernel half-width + template radius + 2) pixels. `x0,y0` may be negative for padded tiles. Grid limit: 100 million pixels. Memory also depends on full input arrays and candidate count; large atlases can be slow.
+- Project each tile with the build-stage bilinear, ERR and DQ/DQ2 rules. Require joint valid kernel support for training and difference pixels, full template support for blind scores, and a border for local maxima at internal seams. Same IPAC RAPID SFFT routine both ways, local backgrounds, kernel and empirical MAD per tile. The existing 8-pixel central training exclusion applies per tile, not to detection. Variables outside it may bias the fit. No alternate subtraction fallback.
+- `coverage.fits` is the union of actually searched pixels in the global WCS: 0 neither, 1 AB, 2 BA, 3 both. `tiles.csv` records offsets, common pixels, directional status, scatter, raw counts and skip/error reasons. Overlap makes tile counts non-additive. `PARTIAL` means at least one tile or direction was skipped or failed. No searched pixels yields `FAILED` and exit 1 with diagnostics; disjoint bounds yield only `tiles.csv` and `run.json`. Invalid inputs fail before publication. Zero candidates with coverage is different from a failed search.
+- `AB.csv` and `BA.csv` keep signed peaks. Collapse same-direction, same-sign repeats within one pixel on each axis, preferring greater edge clearance, then larger absolute score, then earlier tile. Pair mutual nearest neighbors within one Euclidean grid pixel; keep both signed measurements, sign disagreements and one-sided detections. `Rank.csv` orders all positions by decreasing maximum absolute score, then y, x. `ra,dec` are ICRS degrees (AB preferred), `x,y` zero-based; `ab_row,ba_row` are one-based directional rows. `ab_delta_njy,ba_delta_njy` are signed template coefficients, not total fluxes. Missing is not zero. Scores are **not** Gaussian significances or corrected for trials.
+- `index.html` links to `Atlas.pdf` pages. `Map.png` shows coverage and positions. Stamps are 25 pixels wide; A/B use the selected AB tile if available, both use a shared intensity range. All four panels use the same sky center. An open black circle marks an offset reverse peak. Gray indicates invalid or unavailable data. Full-frame mode does not save build/detect trees for `atlas` replay. Optional `--catalog` associations are appended after ranking.
+
+**Offline smoke test** (new directories, synthetic only, includes dither, RA wrap, opposite signs and a DQ2-vetoed injection):
+
+```sh
+python -B test_dia_full.py --fixture synthetic
+python -B roman.py difference search --pair synthetic/A_cal.asdf synthetic/B_cal.asdf --full-frame --size 105 --out SyntheticTiles
+```
+
+## Target stamps and cached reports
 
 **Already have detections?** Use `atlas` with the saved **detect** directories. Keep their build folders alongside them. If moved, add `--build PATH` and `--reverse-build PATH`. Omit `--reverse` for a single direction. No new measurement or network access. Keep the original threshold; use a fresh output folder.
 
@@ -12,7 +37,7 @@ python ~/soft/myRomanPipeline/roman.py difference atlas --run AB_detect --revers
 open Peaks/index.html
 ```
 
-**Two new local WFI exposures?** Use `search`. It calls the existing RAPID SFFT kernel in both directions and the local detector. Set the common approximate output-grid PSF FWHM explicitly. These outputs are not official alerts. For distinct empirical PSFs, stacks or multiple epochs use the separate build/detect commands below; this atlas requires a single pair.
+**Known center?** Use `search RA DEC` (default stamp width 129). It calls the existing RAPID SFFT kernel in both directions and the local detector. Override the exploratory FWHM when known. These outputs are not official alerts. For distinct empirical PSFs, stacks or multiple epochs use the separate build/detect commands below; this atlas requires a single pair.
 
 ```sh
 python ~/soft/myRomanPipeline/roman.py difference search 30 20 --pair a_cal.asdf b_cal.asdf \

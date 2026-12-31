@@ -78,6 +78,15 @@ def rank(ab,ba):
                 or not np.allclose(ab['sci'],ba['ref'],equal_nan=True)
                 or not np.allclose(ab['ref'],ba['sci'],equal_nan=True)):
             raise ValueError('Expected swapped exposures on identical grid with same threshold and kernel width')
+    p=pair_rows(a,b)
+    p['sep']=SkyCoord(p.ra.to_numpy(float),p.dec.to_numpy(float),unit='deg').separation(ab['center']).arcsec
+    p['pair_arcsec']=np.hypot((p.ab_x-p.ba_x).astype(float),(p.ab_y-p.ba_y).astype(float))*ab['scale']
+    p=p.sort_values('sep',kind='stable').reset_index(drop=True)
+    p.insert(0,'id',[f'D{i+1:02d}' for i in range(len(p))])
+    return p
+
+
+def pair_rows(a,b):
     links={}
     if len(a) and len(b):
         # Deterministic tie break by original row, not by sign or score.
@@ -99,12 +108,7 @@ def rank(ab,ba):
                 row[label+'_'+key]=table.iloc[num][key] if num is not None else np.nan
         rows.append(row)
     cols=['x','y','ra','dec','match']+[s+'_'+k for s in ('ab','ba') for k in ('row','x','y','ra','dec','score','delta_njy')]
-    p=pd.DataFrame(rows,columns=cols)
-    p['sep']=SkyCoord(p.ra.to_numpy(float),p.dec.to_numpy(float),unit='deg').separation(ab['center']).arcsec
-    p['pair_arcsec']=np.hypot((p.ab_x-p.ba_x).astype(float),(p.ab_y-p.ba_y).astype(float))*ab['scale']
-    p=p.sort_values('sep',kind='stable').reset_index(drop=True)
-    p.insert(0,'id',[f'D{i+1:02d}' for i in range(len(p))])
-    return p
+    return pd.DataFrame(rows,columns=cols)
 
 
 def annotate(p,catalogs,radius):

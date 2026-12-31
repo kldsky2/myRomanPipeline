@@ -1,4 +1,4 @@
-"""Target-centred, single-band difference imaging for local, calibrated exposures."""
+"""Single-band difference imaging for local calibrated exposures: target or full pair."""
 import argparse
 import json
 import tempfile
@@ -19,6 +19,10 @@ from roman_difference import kernel
 
 
 def project(path, sky, scale, conversion):
+    return resample(prepare(path, scale, conversion), sky)
+
+
+def prepare(path, scale, conversion):
     data, err, w, band, unit, mjd = read_frame(path)
     if u.Unit(unit) == u.DN/u.s:
         if path.suffix.lower() == '.asdf':
@@ -33,6 +37,11 @@ def project(path, sky, scale, conversion):
     else:
         conversion = u.Unit(unit).to(u.MJy/u.sr)
     factor = conversion * 1e15 * np.deg2rad(scale/3600)**2
+    return path, data, err, w, band, unit, mjd, factor
+
+
+def resample(frame, sky):
+    path, data, err, w, band, unit, mjd, factor = frame
     x, y = w.world_to_pixel_values(*sky)
     ny, nx = data.shape
     good = (x >= 0) & (x < nx-1) & (y >= 0) & (y < ny-1)
@@ -385,13 +394,14 @@ def main(argv):
     atlas.add_argument('--build',type=Path,help='Locate moved forward build folder')
     atlas.add_argument('--reverse-build',type=Path,help='Locate moved reverse build folder')
     pair = sub.add_parser('search',help='Run both SFFT directions and report all peaks',
-        description='RA DEC set the field center, not a required counterpart. Two local same-band exposures only.')
+        description='Two local same-band exposures. Supply RA DEC for a stamp or --full-frame for tiled common WCS coverage without coordinates.')
     pair.set_defaults(build=None,reverse_build=None)
-    pair.add_argument('ra',type=float)
-    pair.add_argument('dec',type=float)
+    pair.add_argument('ra',type=float,nargs='?')
+    pair.add_argument('dec',type=float,nargs='?')
+    pair.add_argument('--full-frame',action='store_true',help='Search the overlap; no center, radius or forced fit. See coverage.fits and tiles.csv.')
     pair.add_argument('--pair',nargs=2,type=Path,required=True,metavar=('A','B'))
-    pair.add_argument('--fwhm',required=True,type=float,help='Shared approximate PSF width in output pixels (exploratory)')
-    pair.add_argument('--size',type=int,default=129)
+    pair.add_argument('--fwhm',type=float,help='Gaussian PSF in grid pixels; exploratory default 1.5, not measured')
+    pair.add_argument('--size',type=int,help='Odd width 49..1025: stamp (129) or overlapping tile (513)')
     pair.add_argument('--scale',type=float,default=.11,help='Arcsec per pixel')
     pair.add_argument('--half',type=int,default=2)
     pair.add_argument('--threshold',type=float,default=5.,help='Absolute empirical score, not sigma')
@@ -406,9 +416,17 @@ def main(argv):
         if not 0<a.match_radius<np.inf or (a.search_radius is not None and not 0<a.search_radius<np.inf):
             p.error('Invalid search or match radius')
         if a.stage=='atlas' and a.reverse_build and not a.reverse:p.error('Need --reverse')
-    if a.stage=='search' and not (.8<=a.fwhm<=8 and 0<a.threshold<np.inf):p.error('Invalid FWHM or threshold')
+    if a.stage=='search':
+        a.fwhm_defaulted = a.fwhm is None
+        if a.fwhm_defaulted: a.fwhm = 1.5
+        if a.size is None: a.size = 513 if a.full_frame else 129
+        if not (.8<=a.fwhm<=8 and 0<a.threshold<np.inf):p.error('Invalid FWHM or threshold')
+        if a.full_frame and (a.ra is not None or a.dec is not None or a.partial_forced or a.search_radius is not None):
+            p.error('--full-frame excludes RA DEC, --partial-forced and --search-radius')
     if a.stage in ('build','search'):
-        if not (0<=a.ra<360 and -90<=a.dec<=90 and .01<=a.scale<=1 and 49<=a.size<=1025 and a.size%2 and 1<=a.half<=6):
+        if not getattr(a,'full_frame',False) and (a.ra is None or a.dec is None or not (0<=a.ra<360 and -90<=a.dec<=90)):
+            p.error('Supply valid RA DEC or use search --full-frame')
+        if not (.01<=a.scale<=1 and 49<=a.size<=1025 and a.size%2 and 1<=a.half<=6):
             p.error('Invalid center, pixel scale, odd size or kernel width')
     if a.stage=='build':
         if a.epoch_psfs and len(a.epoch_psfs)!=len(a.epochs): p.error('Need one PSF per epoch')
@@ -422,7 +440,15 @@ def main(argv):
         if a.stage in ('atlas','search'):
             from dia_atlas import report, search_pair
             try:
-                result = report(a,out,a.run,a.reverse) if a.stage=='atlas' else search_pair(a,out,subtract,detect)
+                if a.stage=='atlas':
+                    result = report(a,out,a.run,a.reverse)
+                else:
+                    if a.fwhm_defaulted: print('Exploratory Gaussian FWHM: 1.5 grid pixels (not measured)')
+                    if a.full_frame:
+                        from dia_full import search_full
+                        result = search_full(a,out)
+                    else:
+                        result = search_pair(a,out,subtract,detect)
             except (ValueError,KeyError,OSError) as exc:
                 p.error(str(exc))
         else:
@@ -433,3 +459,4 @@ def main(argv):
         (out/'run.json').write_text(json.dumps(result,indent=2,default=str,allow_nan=False))
         out.rename(a.out)
     print(result['status'],a.out)
+    if result['status']=='FAILED': raise SystemExit(1)

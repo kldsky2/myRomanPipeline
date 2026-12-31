@@ -9,7 +9,7 @@ TOOLS = dict(qa='phot_qa.py', archive='roman_archive.py', phot='roman_phot.py', 
              mosaic='wfi_stage1.py', review='review_mosaic.py', test='test_rwfi_offline.py')
 
 
-EXTENSIONS = 'gaia catalog detector cutout psf forced inject viewer timing difference rapid sed planning spectra shape'.split()
+EXTENSIONS = 'gaia catalog detector cutout psf forced target inject viewer timing difference rapid sed planning spectra shape'.split()
 TOOLS.update(summary='roman_summary.py', run='roman_project.py', match='phot_audit.py', doctor='roman_doctor.py')
 TOOLS.update({name:'roman_'+name+'.py' for name in EXTENSIONS})
 
@@ -60,6 +60,7 @@ Optional tools (use STAGE -h; different input schemas, see EXTENSIONS.md):
   cutout     Celestial FITS/ASDF crop to FITS, grid and ellipse
   psf        STPSF field/grid generation or reference-star checks
   forced     Fixed-position aperture and optional PSF fluxes
+  target     Follow Rank.csv IDs or RA DEC on local WFI L2 exposures (offline)
   inject     Paired blank and forced injection trials
   viewer     Local HTML blink, overlays and candidate tables
   timing     Ranked exposure light curves (--top N or --sources); no coadd timing

@@ -5,6 +5,7 @@ import math
 import os
 import re
 import tempfile
+from html import escape
 from collections import Counter, defaultdict
 from pathlib import Path
 import pandas as pd
@@ -49,14 +50,29 @@ def inspect(path,match,at):
                     version=str(m.get('calibration_software_version','')))
 
 
-def scan(root,at):
+def product_kind(name):
+    low=name.lower()
+    for ext in ('.asdf','.parquet','.fits','.fits.gz'):
+        if low.endswith(ext):return low[:-len(ext)].rsplit('_',1)[-1]
+    return None
+
+
+def scan(root,at,kinds=None,filters=None):
+    wanted={f.upper() for f in filters or []}
     rows=[]; groups=defaultdict(list)
+    selected=None if kinds is None else {k.lower() for k in kinds}
     def fail(exc):raise exc
     for folder,dirs,files in os.walk(root,onerror=fail):
         dirs[:]=sorted(d for d in dirs if not d.startswith('.'))
         for name in sorted(files):
             if name.startswith('.'):continue
-            path=Path(folder)/name; rel=path.relative_to(root); low=name.lower()
+            kind=product_kind(name)
+            if selected is not None and kind not in selected:continue
+            low=name.lower()
+            tag=re.search(r'(?:^|_)(f[0-9]{3})(?=_|[.])',low) if kind else None
+            band=tag[1].upper() if tag else 'Unknown'
+            if wanted and (kind is None or band.upper() not in wanted):continue
+            path=Path(folder)/name; rel=path.relative_to(root)
             if path.is_symlink():continue
             level=next((s.upper() for s in rel.parts[:-1] if re.fullmatch('L[1-4]',s,re.I)),'Other')
             if low.endswith('_cal.asdf'):level='L2'
@@ -69,11 +85,10 @@ def scan(root,at):
                 if low.endswith(('.lock','.state.json','.part','.partial','.tmp')):
                     row['status']='AUXILIARY'
                     continue
-                if not low.endswith(('.asdf','.parquet','.fits','.fits.gz')):
+                if kind is None:
                     row['status']='OTHER'
                     continue
-                tag=re.search(r'_(f[0-9]{3})(?:_|[.])',low)
-                row['product_filter']=tag[1].upper() if tag else 'Unknown'
+                row.update(product_filter=band,kind=kind,absolute_path=str(path.absolute()))
                 if not low.endswith('_cal.asdf'):continue
                 match=NAME.fullmatch(low)
                 if not match:
@@ -113,7 +128,9 @@ def main():
     p.add_argument('--local',type=Path,default=Path('data'),help='Data folder (default ./data)')
     p.add_argument('--at',nargs=2,type=float,metavar=('RA','DEC'),help='Restrict L2 timings to geometric WCS coverage')
     p.add_argument('--out',type=Path,help='Optional NEW directory for HTML, CSV and JSON')
-    p.add_argument('--verbose',action='store_true',help='Also print chronological exposure rows')
+    p.add_argument('--kind',nargs='+',type=str.lower,help='Exact product suffixes, case insensitive (e.g. cal coadd cat)')
+    p.add_argument('--filters','--filter',nargs='+',type=str.upper,help='Filename filter tags, e.g. F062 F158; intersects --kind')
+    p.add_argument('--verbose',action='store_true',help='Also print chronological exposures and each product with filter and full absolute path')
     a=p.parse_args();root=a.local.resolve()
     if not root.is_dir():p.error('Missing local directory: '+str(root))
     if a.out and a.out.exists():
@@ -125,7 +142,7 @@ def main():
         except ValueError as exc:p.error(str(exc))
     print('Scanning local data:',root,flush=True)
     with iers.conf.set_temp('auto_download',False):
-        rows,timeline,bands=scan(root,a.at)
+        rows,timeline,bands=scan(root,a.at,a.kind,a.filters)
     counts=Counter(r['status'] for r in rows)
     products=[r for r in rows if r['status'] not in ('AUXILIARY','OTHER')]
     info=dict(root=str(root),at=a.at,files=len(products),bytes=sum(r['bytes'] for r in products),
@@ -143,17 +160,29 @@ def main():
     info['products_by_filter']={name:dict(stat) for name,stat in sorted(by_filter.items())}
     summary=pd.DataFrame(bands,columns='filter files exposures first_utc last_utc min_s max_s total_s span_s detectors pids'.split())
     times=pd.DataFrame(timeline,columns='pid band exposure start_utc mjd_utc effective_s detectors files gap_s'.split())
-    inventory=pd.DataFrame(rows) if rows else pd.DataFrame(columns=['path','level','status','bytes','error'])
+    inventory=pd.DataFrame(rows) if rows else pd.DataFrame(columns=['path','level','status','bytes','error','product_filter','kind','absolute_path'])
     scope='All local L2' if not a.at else 'Geometric L2 coverage at '+str(a.at)
+    restricted=bool(a.kind or a.filters)
+    if restricted and not a.at:scope='Selected local L2'
+    if a.filters:
+        info['selected_filters']=sorted(set(a.filters))
+        scope='Filters: '+', '.join(info['selected_filters'])+' | '+scope
+    if a.kind:
+        info['kinds']=sorted(set(a.kind))
+        scope='Kinds: '+', '.join(info['kinds'])+' | '+scope
     levels='  '.join(f'{k}: {v}' for k,v in info['levels'].items())
     title=f"{info['status']} | {len(products)} data files ({size(info['bytes'])}) | {levels}"
     print('Roman WFI |',title)
     print('Excluded:',counts['AUXILIARY'],'transfer files,',counts['OTHER'],'other files')
     if by_filter:
-        print('Products by filter (all disk products; L2 / L3 / L4)')
-        blocks=[f"{k} {v['L2']}/{v['L3']}/{v['L4']}"+(f" !{v['issues']}" if v['issues'] else '')
+        columns=['L2','L3','L4']
+        if restricted:columns.extend(sorted(set(info['levels'])-set(columns)))
+        label='selected products' if restricted else 'all disk products'
+        print(f"Products by filter ({label}; {' / '.join(columns)})")
+        blocks=[k+' '+'/'.join(str(v[c]) for c in columns)+(f" !{v['issues']}" if v['issues'] else '')
                 for k,v in sorted(by_filter.items())]
         for i in range(0,len(blocks),4):print('   '.join(blocks[i:i+4]))
+    elif restricted:print('No matching products.')
     print(scope,'|',len(timeline),'unique exposures |',len(bands),'filters')
     if bands:
         print('PID:',', '.join(sorted({r['pid'] for r in timeline})))
@@ -167,6 +196,11 @@ def main():
         print('Span = first to last start, not integration. Same-day end dates omitted.')
         if a.verbose:print(times.to_string(index=False))
     else:print('No eligible L2 imaging exposures. Other files are inventoried only.')
+    if a.verbose:
+        print('Products: kind filter level status absolute_path')
+        for r in products:
+            path=root/r['path']
+            print(product_kind(path.name),r.get('product_filter','Unknown'),r['level'],r['status'],path)
     print('L2: selected %d | outside %d | errors %d | conflicts %d | skipped %d' %
           (counts['IN'],counts['OUTSIDE'],counts['ERROR'],counts['CONFLICT'],counts['SKIPPED']), flush=True)
     for error,n in Counter(r['error'] for r in rows if r['error']).most_common(3):print('Issues:',n,'x',error[:100])
@@ -178,12 +212,13 @@ def main():
             for name,t in [('filters',summary),('exposures',times),('files',inventory)]:t.to_csv(dest/(name+'.csv'),index=False)
             (dest/'summary.json').write_text(json.dumps(info,indent=2,allow_nan=False))
             html='<meta charset="utf-8"><title>Roman local summary</title><style>body{font:15px system-ui;margin:3%}th,td{padding:6px;border-bottom:1px solid #ddd;text-align:right}tr:hover{background:#eef5fb}</style>'
-            html+=f'<h2>Roman WFI | {title}</h2><p>{scope}. Times are UTC starts. Span is not integration time. Geometry is not pixel quality.</p>'
+            html+=f'<h2>Roman WFI | {title}</h2><p>{escape(scope)}. Times are UTC starts. Span is not integration time. Geometry is not pixel quality.</p>'
             html+=f'<p>{len(timeline)} unique exposures in {len(bands)} filters. Total effective exposure: {info["total_effective_s"]:.3f} s. Excluded files: {info["excluded_files"]}.</p>'
             html+='<a href="files.csv">All files and issues</a> | <a href="filters.csv">Filters</a> | <a href="exposures.csv">Timeline</a>'
             if by_filter:
                 breakdown=pd.DataFrame.from_dict(info['products_by_filter'],orient='index').fillna(0).astype(int)
-                html+='<h3>All disk products by filter</h3>'+breakdown.to_html(border=0)
+                heading='Selected products' if restricted else 'All disk products'
+                html+=f'<h3>{heading} by filter</h3>'+breakdown.to_html(border=0)
             html+=f'<p>File status: {dict(counts)}</p><h3>Filters</h3>'+summary.to_html(index=False,border=0)
             html+='<h3>Exposure timeline | gaps within each filter</h3>'+times.to_html(index=False,border=0,na_rep='–')
             (dest/'index.html').write_text(html,encoding='utf8');dest.rename(a.out)

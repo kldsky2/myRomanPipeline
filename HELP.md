@@ -4,6 +4,14 @@ See [Extensions and additional examples](EXTENSIONS.md) for batch archives, dete
 
 [SFFT search and peak atlas](DIA.md) — `python roman.py difference atlas -h` for saved detections or `python roman.py difference search -h` for a new pair. A static counterpart is not required. The lower-level `build` and `detect` stages remain available.
 
+For a blind search of two local, same-filter exposures, omit both coordinates and use a new output directory:
+
+```sh
+python roman.py difference search --full-frame --pair A_cal.asdf B_cal.asdf --out difference_full
+```
+
+Only the common, usable sky is searchable. Inspect tile failures and masks before interpreting a blank area. Reverse subtraction is a consistency check, not another epoch. See [DIA](DIA.md) for the approximate PSF and score definitions.
+
 [RAPID difference products and alerts](RAPID.md) — `python roman.py rapid -h`.
 
 [Offline project recipes and status codes](WORKFLOW.md) | [PSF/centroid matching](MATCH.md) | [Simulation batches](BATCH.md)
@@ -28,9 +36,28 @@ Use a COMPLETE or PARTIAL dual, all or crowdscope run, a new destination outside
 
 Run `python test_phot_qa.py` separately from the legacy test suite. Test fixtures are engineering checks only.
 
+## Fixed-position follow-up of difference candidates
+
+Use `python roman.py target --plot-only RUN --l4 ./data/L4 --out NEW` to compare clean and cyan-marked grids via NEW/index.html without reading exposures or recomputing photometry. Omit `--l4` for plain grids. During a new target run `--l4 DIR` adds the optional viewer under OUT/L4. L4: 0 means no local catalog centroid in this stamp; No L4 means no matching exposure catalog. Mean panels overlay contributing catalogs, not a new stack detection. See L4_entries.csv for individual rows.
+
+```sh
+python ~/soft/myRomanPipeline/roman.py target --difference ./difference_full_F062 --sources D00001 D00002 --local ./data/L2 --out ./follow_up
+python ~/soft/myRomanPipeline/roman.py target --difference ./difference_full_F062 --top 5 --local ./data/L2 --filters F062 F158 --out ./first_five
+python ~/soft/myRomanPipeline/roman.py target 30 -20 --local ./data/L2 --out ./one_position
+```
+
+Choose a new output folder. IDs belong to one Rank.csv only. Top follows its original order (which can be distance, not strength). Filters select follow-up exposures, not discovery peaks. Open index.html, Candidates.pdf and BandStats.csv; use Candidates.csv and run.json for provenance. Photometry.csv keeps failures. The 3-pixel aperture uses an 8–12 pixel annulus. Images.pdf shows filters by row, MJD-ordered frames with upper-right WFI labels across and a finite-pixel mean at right. The display mean includes flagged stamps and is not used for flux. Lightcurve.pdf and SED.pdf are separate; empty panels report usable counts. Only PASS rows with finite errors >0 and valid times enter light curves and band estimates. Missing is not zero. MJD is UTC exposure start. Inspect the original discovery atlas for dipoles; Difference.pdf, when pair metadata exist, compares the original exposures by unique basename and repeats the discovery scores, not a new subtraction. Ensure the same exposure files are being used. The PSF option accepts a shared detector template; only use for compatible frames. Separate PSF plots require OK template fits. Neither estimate corrects to total flux or deblends stars. Formal errors ignore systematics. No automatic counterpart, periodicity, calibrated limit or simultaneous SED is inferred.
+
 ## Offline local summary
 
-Run `python ~/soft/myRomanPipeline/roman.py summary` from the directory containing `data/`. Use `--local PATH` for another data root, `--verbose` for per-exposure UTC and MJD, or `--at RA DEC` for L2 WCS footprint selection (not DQ or source detection). Optional `--out NEW` outside the input tree writes `index.html`, `filters.csv`, `exposures.csv`, `files.csv` and `summary.json`. No archive or calibration calls.
+```sh
+python ~/soft/myRomanPipeline/roman.py summary --verbose --kind cal --filters F158
+python ~/soft/myRomanPipeline/roman.py summary --verbose --kind cal coadd cat --filters F062 F158
+```
+
+Both selectors are optional and case-insensitive. Multiple values within one option are alternatives; kind and filter must both match when specified. Filter selection uses the filename tag, not a directory label. Omit `--filters` to retain products without a known filter. Non-cal products have paths but do not contribute to L2 timing.
+
+Run `python ~/soft/myRomanPipeline/roman.py summary` from the directory containing `data/`. Use `--local PATH` for another data root, `--verbose` for absolute product paths with filter and kind plus per-exposure UTC and MJD, or `--at RA DEC` for L2 WCS footprint selection (not DQ or source detection). Optional `--out NEW` outside the input tree writes `index.html`, `filters.csv`, `exposures.csv`, `files.csv` and `summary.json`. No archive or calibration calls.
 
 The terminal always prints the same overview, including when --out is used. Product totals cover ASDF, Parquet and FITS files; lock and transfer state files are listed separately in files.csv. Hidden files and symlinks are skipped. L2 level matching is case-insensitive. Only standard WFI imaging L2 cal ASDF contributes exposure timing. Group by exposure ID and filter across detector files and copies; reject inconsistent timing beyond 1 ms. First and last are exposure starts; span and adjacent same-filter gap are start-to-start seconds. Total is summed effective duration, not wall time or usable integration at every position. `PARTIAL` exits 1 after reporting errors, skips and conflicts. `NO_L2` means no qualifying local exposures, not a non-detection.
 

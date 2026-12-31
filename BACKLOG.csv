@@ -177,4 +177,6 @@ W05,3,Feature,P0,Local candidate,v0.3,Persist official results first; isolate au
 RAP01,3,Feature,P1,Retest,v0.4,Read IPAC Rally products and alerts,Offline fixtures passed; remote product comparison pending
 RAP02,3,Feature,P1,Retest,v0.4,Build registered local reference and differences,IPAC SFFT plus local ZOGY and cross; field checks pending
 RAP03,3,Science,P1,Retest,v0.4,SFFT pair search and cached peak atlas with optional static associations and center photometry,Offline pair and replay tested; empirical scores only; field recovery pending
-A10,3,Feature,P1,Field test,v0.7,Offline file and WFI exposure summary,Local WFI metadata and terminal report verified; transfer sidecars excluded
+A10,3,Feature,P1,Field test,v0.7,Offline file and WFI exposure summary,Local WFI metadata and terminal report verified; transfer sidecars excluded; verify absolute product paths and intersect kind with filter selection
+RAP04,3,Feature,P1,Local candidate,v0.8,Coordinate-free tiled bidirectional SFFT over common sky,Synthetic signed recovery and seam and mask tests passed; flux bias and field validation pending
+F41,3,Feature,P0,Local candidate,v0.8,Fixed-coordinate target follow-up from difference IDs with light curves and SED,Synthetic signed recovery and mask checks passed; cached grids with optional per-exposure L4 overlays and WFI labels and separate LC/SED verified; validate crowded fields against controls and official measurements

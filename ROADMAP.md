@@ -15,6 +15,7 @@ The goal is one reproducible project recipe per science question. Prefer officia
 | `v0.5-pid` | new | A09: PID metadata, descriptions and public product inventory on the stable baseline. |
 | `v0.6-unified` | new | PID and local DIA integration on the earlier stable baseline. |
 | `v0.7-local` | new | Local summaries, resumable PID inventories and SFFT search / atlas on the unified photometry baseline. |
+| `v0.8-target` | new | A10 filters, RAP04 full-frame search and F41 fixed-position follow-up with optional per-exposure L4 overlays. |
 
 These are development lines, not release tags. New lines use `vMAJOR.MINOR-short-description` in ancestry order. Create a branch when implementation starts, not for an empty placeholder. Reference a full commit for scientific reproduction. To update an existing clean clone on the old science-loop branch (only if the new local name does not exist):
 
@@ -24,6 +25,12 @@ git branch -m integration/science-loop v0.2-science-loop &&
 git branch --set-upstream-to=origin/v0.2-science-loop v0.2-science-loop
 git status -sb
 ```
+
+F41: local target follow-up on native frames, linked to RAP04 and F15. Cached grids with optional L4 overlays and WFI labels and separate LC/SED checked; field photometry validation, deblending and calibrated multi-band fluxes pending.
+
+A10 local summary: verify verbose absolute paths and combined product/filter selection against the exported inventory.
+
+Local candidate RAP04: [coordinate-free SFFT search](DIA.md) on two same-band exposures. Validate signed recovery across tile seams and check masked or failed coverage before field use. Not a deployment claim.
 
 ## Proposed milestones, not installed features
 

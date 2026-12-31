@@ -1,6 +1,6 @@
 """Local summary regression tests, synthetic Roman data only."""
 from pathlib import Path
-import unittest,tempfile,json,subprocess,sys
+import csv,unittest,tempfile,json,subprocess,sys
 from astropy.time import Time
 from roman_datamodels.datamodels import ImageModel
 from roman_summary import scan
@@ -33,6 +33,7 @@ class LocalSummary(unittest.TestCase):
             info=json.loads((root.parent/'overview/summary.json').read_text())
             self.assertEqual((info['files'],info['exposures']),(5,3))
             self.assertEqual(info['excluded_files'],2)
+            self.assertNotIn('absolute_path',proc.stdout)
             self.assertEqual(info['levels'],{'L2':4,'L4':1})
             self.assertIn('120.174',proc.stdout)
             self.assertIn('F158 3/0/0',proc.stdout)
@@ -50,6 +51,54 @@ class LocalSummary(unittest.TestCase):
             self.assertEqual(result['file_status']['ERROR'],1)
             self.assertEqual(result['exposures'],3)
             self.assertEqual(result['status'],'PARTIAL')
+
+    def test_verbose_kinds(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()/'data'
+            deep=root/('long path '+'x'*100)
+            fixture(deep)
+            cal=set(deep.iterdir())
+            other={root/'tile_f158_COADD.ASDF',root/'L4/tile_f158_Cat.parquet'}
+            (root/'L4').mkdir()
+            for path in other:path.write_bytes(b'abc')
+            for name in ('a_uncal.asdf','a_calibration.asdf','a_cat.parquet.part','a_cal.txt','a_cal_extra.fits.gz'):
+                (root/name).touch()
+            for kinds,expected,n in [(['CAL'],cal,3),(['cal','CoAdd','CAT'],cal|other,3),
+                                     (['cat','coadd'],other,0),(['ca'],set(),0)]:
+                with self.subTest(kinds=kinds):
+                    if not n:(root/'broken_cal.asdf').touch()
+                    out=root.parent/'-'.join(kinds)
+                    cmd=[sys.executable,'-B',str(Path(__file__).resolve().with_name('roman.py')),
+                         'summary','--verbose','--out',str(out),'--kind',*kinds]
+                    proc=subprocess.run(cmd,cwd=folder,text=True,capture_output=True)
+                    self.assertEqual(proc.returncode,0,proc.stdout+proc.stderr)
+                    info=json.loads((out/'summary.json').read_text())
+                    self.assertEqual((info['files'],info['exposures']),(len(expected),n))
+                    self.assertEqual(info['bytes'],sum(p.stat().st_size for p in expected))
+                    self.assertEqual(info['total_effective_s'],180.261 if n else 0)
+                    self.assertEqual(sum(info['file_status'].values()),len(expected))
+                    self.assertIn(f'{len(expected)} data files',(out/'index.html').read_text())
+                    for path in expected:self.assertEqual(proc.stdout.count(str(path)),1)
+                    self.assertNotIn('uncal.asdf',proc.stdout)
+                    self.assertNotIn('broken_cal.asdf',proc.stdout)
+                    if not expected:self.assertIn('No matching products',proc.stdout)
+                    with (out/'files.csv').open() as f:
+                        self.assertEqual({root/r['path'] for r in csv.DictReader(f)},expected)
+                    with (out/'exposures.csv').open() as f:
+                        self.assertEqual(len(list(csv.DictReader(f))),n)
+                    with (out/'filters.csv').open() as f:
+                        self.assertEqual(sum(int(r['files']) for r in csv.DictReader(f)),4 if n else 0)
+
+    def test_filter_intersection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)/'data';fixture(root)
+            (root/'test_f158_cat.parquet').touch()
+            (root/'test_f062_cat.parquet').touch()
+            rows, timeline, _=scan(root,None,['CAL'],['f158'])
+            self.assertEqual((len(rows),len(timeline)),(3,2))
+            self.assertTrue(all(r['product_filter']=='F158' and Path(r['absolute_path']).is_file() for r in rows))
+            self.assertEqual(len(scan(root,None,['cat'],['F062','F158'])[0]),2)
+            self.assertEqual(scan(root,None,None,['F213']),([],[],[]))
 
     def test_empty(self):
         with tempfile.TemporaryDirectory() as f:
