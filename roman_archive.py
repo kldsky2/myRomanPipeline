@@ -97,11 +97,13 @@ def save(doc, path):
         json.dump(doc, stream, indent=2, ensure_ascii=False)
     with table.open('x', newline='', encoding='utf8') as stream:
         w = csv.writer(stream)
-        w.writerow('id level kind filters size_bytes name uri parents access relative_path'.split())
+        pid_columns = ['pids'] if m.get('query_pids') else []
+        w.writerow('id level kind filters size_bytes name uri parents access relative_path'.split() + pid_columns)
         for f in m['files']:
             key = f['level'], f['kind'], '|'.join(bands(m, f))
             w.writerow([f['id'], *key, f['size'], f['name'], f['uri'], '|'.join(f['parents']),
-                        f['access'], relative(m, f).as_posix()])
+                        f['access'], relative(m, f).as_posix()] +
+                       (['|'.join(sorted({m['parents'][k]['pid'] for k in f['parents']}))] if pid_columns else []))
             counts = groups.setdefault(key, [0, 0, 0])
             counts[0] += 1
             counts[1] += f['size'] or 0
@@ -119,7 +121,10 @@ def mjd(value):
     try:
         t = float(value)
     except (ValueError, TypeError):
-        t = Time(str(value), scale='utc').mjd
+        text = str(value).strip()
+        if text.endswith('+00:00'):
+            text = text[:-6]
+        t = Time(text, scale='utc').mjd
     require(math.isfinite(t), 'Invalid MJD')
     return t
 
@@ -268,6 +273,7 @@ def export_views(a, jobs, m):
     if a.overview:
         overview(rows, a.points, a.overview)
     if a.catalog:
+        require(a.points or m.get('position'), 'For PID manifests add --targets when crossmatching')
         targets = a.points or [('manifest', *coord.validate(*m['position']))]
         pairs = crossmatch(targets, positions(a.catalog), a.radius)
         with a.matches.open('x', newline='', encoding='utf8') as stream:
@@ -683,20 +689,277 @@ def transfer_once(session, f, path, part, state, progress):
         raise error(f'{stage}: {failure_detail(exc)}') from None
 
 
+
+
+IPAC = 'https://roman.ipac.caltech.edu/cycle1-approved-programs'
+COMMISSION = 'https://roman-docs.stsci.edu/roman-news-hub/roman-commissioning-datasets'
+
+
+def program_id(value):
+    if not re.fullmatch(r'[0-9]{1,5}', value) or not int(value):
+        raise argparse.ArgumentTypeError('Expected a positive Roman PID of up to five digits')
+    return str(int(value))
+
+
+def parse_guide(url, html):
+    from bs4 import BeautifulSoup
+    from urllib.parse import urljoin
+    soup = BeautifulSoup(html, 'html.parser')
+    records = []
+    for table in soup.select('table'):
+        rows = table.select('tr')
+        if not rows:
+            continue
+        headers = [x.get_text(' ', strip=True) for x in rows[0].select('td,th')]
+        if url == IPAC and headers[:2] == ['ID', 'Program Title']:
+            category = table.find_previous(class_='title')
+            for tr in rows[1:]:
+                pid, title, pi, kind = [x.get_text(' ', strip=True) for x in tr.select('td')]
+                pid = program_id(pid)
+                records.append(dict(pid=pid, source='Cycle 1 approved', title=title, pi_and_co_pis=pi,
+                                    category=category.get_text(' ', strip=True) if category else '',
+                                    program_type=kind, url=IPAC+'/'+pid))
+        if url == COMMISSION and 'Program IDs' in headers and 'Visit List' in headers:
+            category = ''
+            for tr in rows[1:]:
+                cells = tr.select('td')
+                values = [x.get_text(' ', strip=True) for x in cells]
+                if len(values) == len(headers):
+                    category = values.pop(0)
+                row = dict(zip(headers[1:], values, strict=True))
+                def link(index):
+                    a = cells[index].find('a', href=True)
+                    return urljoin(url, a['href']) if a else ''
+                for pid in re.split(r'[,;]\s*', row['Program IDs']):
+                    records.append(dict(pid=program_id(pid.strip()), source='Commissioning',
+                        title=row['Dataset'], category=category, dataset=row['Dataset ID'],
+                        targets=row['Target / Field'], dates=row['Observing Dates'],
+                        elements=row['Spectral Elements'], dataset_pids=row['Program IDs'],
+                        url=link(-len(headers)+1) or url, visits_url=link(-1)))
+    if not records:
+        raise Invalid('Unrecognized program table')
+    return records
+
+
+def program_guide(pids, details):
+    import requests
+    from bs4 import BeautifulSoup
+    records, gaps = {}, []
+    with requests.Session() as s:
+        s.trust_env = False
+        def fetch(url):
+            response = s.get(url, timeout=(8, 25))
+            response.raise_for_status()
+            return response.content
+        for url in (COMMISSION, IPAC):
+            try:
+                rows = parse_guide(url, fetch(url))
+            except Exception as e:
+                gaps.append(f'{url}: {type(e).__name__}')
+                continue
+            for row in rows:
+                pid = row['pid']
+                if pids and pid not in pids:
+                    continue
+                records.setdefault(pid, []).append(row)
+                if details and url == IPAC:
+                    try:
+                        page = BeautifulSoup(fetch(row['url']), 'html.parser')
+                        fields = {tr.th.get_text(' ',strip=True): tr.td.get_text(' ',strip=True)
+                                  for tr in page.select('tr') if tr.th and tr.td}
+                        require(fields.get('Program ID') == pid and fields.get('Abstract'), 'Detail mismatch')
+                        row.update(abstract=fields['Abstract'], pi=fields.get('Principal Investigator',''),
+                                   institution=fields.get('PI Institution',''), cois=fields.get('Co-Investigators',''))
+                    except Exception as e:
+                        gaps.append(f'IPAC {pid}: {type(e).__name__}')
+    return records, gaps
+
+
+def program_query(pids, inventory):
+    if __package__:
+        from .roman_programs import search
+    else:
+        from roman_programs import search
+    m = search(pids, inventory=inventory)
+    m['query_pids'] = pids
+    require(not pids or all(observation(k,v)['pid'].lstrip('0') in pids for k,v in m['parents'].items()),
+            'Unexpected or missing PID in archive result')
+    return m
+
+
+def epoch_anchor(region):
+    # A fixed point per small sky cell, verified inside every contributing footprint.
+    import math
+    parts = region.upper().replace('ICRS','').split()
+    if not parts or parts[0] not in ('CIRCLE','POLYGON'):
+        return None
+    values = list(map(float,parts[1:]))
+    if parts[0]=='CIRCLE':
+        ra, dec, _ = values
+    else:
+        xyz = [(math.cos(b)*math.cos(l),math.cos(b)*math.sin(l),math.sin(b))
+               for l,b in zip(map(math.radians,values[::2]),map(math.radians,values[1::2]),strict=True)]
+        x,y,z = map(sum,zip(*xyz))
+        ra,dec = math.degrees(math.atan2(y,x)), math.degrees(math.atan2(z,math.hypot(x,y)))
+    center = (round(ra*40)/40 % 360, round(dec*40)/40)
+    if coord.inside(center,region):
+        return center
+    return (ra%360,dec) if coord.inside((ra,dec),region) else None
+
+
+def program_rows(m, guide, a):
+    from collections import defaultdict
+    groups = defaultdict(list)
+    selected = select_parents(m,a)
+    for key, row in selected.items():
+        pid = row['pid'].lstrip('0')
+        if not pid.isdecimal():
+            continue
+        parent = m['parents'][key]
+        sources = [parent, *parent.get('indices',{}).values()]
+        def pick(*keys):
+            return next((str(d[k]) for d in sources for k in keys if d.get(k) not in (None,'')), '')
+        groups[pid].append(dict(row, pid=pid,target=pick('target_name','target','targname'),
+            title=pick('proposal_title','program_title'), observation_title=pick('obs_title'), pi=pick('proposal_pi','pi','pi_name'),
+            ra=pick('s_ra','ra','ra_center','target_ra'), dec=pick('s_dec','dec','dec_center','target_dec'),
+            access=pick('access','dataRights'), category=pick('program_category','proposal_type'), indices='|'.join(parent.get('indices',{}))))
+    products = defaultdict(list)
+    for f in m['files']:
+        for pid in {selected[k]['pid'].lstrip('0') for k in f['parents'] if k in selected}:
+            products[pid].append(f)
+    results, observations = [], []
+    for pid in sorted(set(groups)|set(guide)|set(a.pid or []),key=int):
+        if a.pid and pid not in a.pid:
+            continue
+        rows, entries = groups[pid], guide.get(pid,[])
+        if not rows and (a.filters or a.visit or a.detector or a.start is not None or a.end is not None):
+            continue
+        def combine(key, items):
+            return ' | '.join(sorted({str(r[key]) for r in items if r.get(key)}))
+        anchors = defaultdict(dict)
+        exposures, visits, times = set(), set(), []
+        for row in rows:
+            match = re.match(r'^[rR](\d{19})_(\d{4})(?:_|$)',row['parent'])
+            visit = match[1] if match else row['visit']
+            if visit:
+                visits.add(visit)
+            if match:
+                exposures.add(match.groups())
+            t = row['mjd']
+            if t is None:
+                continue
+            times.append(t)
+            if not match or not re.fullmatch(r'F[0-9]{3}',row['band']):
+                continue
+            try:
+                anchor = epoch_anchor(row['region'])
+            except (ValueError,IndexError,TypeError,AttributeError):
+                continue
+            if anchor:
+                d = anchors[(row['band'],*anchor)]
+                d[visit] = min(t,d.get(visit,t))
+        best, location = 0, None
+        for point, dates in anchors.items():
+            last, count = float('-inf'), 0
+            for t in sorted(dates.values()):
+                if t-last >= 1.0:
+                    count += 1
+                    last = t
+            if count > best:
+                best, location = count, point
+        if a.min_epochs and best < a.min_epochs:
+            continue
+        files = products[pid]
+        info = dict(pid=pid, archive='INDEXED' if rows else ('NOT_QUERIED' if a.guide_only else 'UNRESOLVED' if m.get('gaps') else 'NOT_IN_SELECTION'),
+                    title=combine('title', entries+rows), pi=combine('pi',entries+rows) or combine('pi_and_co_pis',entries),
+                    category=combine('category',entries+rows), targets=combine('target',rows) or combine('targets',entries),
+                    access=combine('access',rows), filters=combine('band',rows), detectors=combine('detector',rows), parent_rows=None if a.guide_only else len(rows),
+                    visits=len(visits) or None, recognized_exposures=len(exposures) or None, first_mjd=min(times,default=None),
+                    last_mjd=max(times,default=None), epochs_lower_bound=best or None, epoch_band_ra_dec=location,
+                    listed_products=len(files) if files else None, known_bytes=sum(f['size'] or 0 for f in files) if files else None,
+                    unknown_sizes=sum(f['size'] is None for f in files) if files else None,
+                    levels=combine('level',files), official=entries)
+        text = [info[k] for k in ('pid','title','pi','category','targets','filters')]
+        text.extend(str(v) for item in entries for v in item.values())
+        text.extend(r['observation_title'] for r in rows)
+        if a.keyword and a.keyword.casefold() not in ' '.join(text).casefold():
+            continue
+        results.append(info)
+        observations.extend(rows)
+    return results, observations
+
+
+def report_programs(a):
+    from datetime import datetime, timezone
+    require(not any((a.position,a.download,a.check_origin,a.all,a.batch,a.ids,a.kind,a.level,
+                     a.targets,a.timeline,a.footprints,a.catalog,a.matches,a.overview,a.parent,a.save)),
+            'Program reports: use --out NEW_DIR; omit product, position and transfer options')
+    require(not a.info or a.pid, '--info requires --pid')
+    require(not a.min_epochs or a.min_epochs > 0, 'Invalid epoch count')
+    require(not a.guide_only or not (a.manifest or a.min_epochs or a.start is not None or
+            a.end is not None or a.visit or a.filters or a.detector), 'Guide-only has no archive fields')
+    dest = a.out if a.out is not None else Path('Roman_Programs')
+    if a.out is None and dest.exists():
+        dest = Path('Roman_Programs_'+datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ'))
+    require(not os.path.lexists(dest), 'Use a new --out directory for program reports')
+    if a.manifest:
+        m = load(json.loads(a.manifest.expanduser().read_bytes()))
+    elif a.guide_only:
+        m = dict(parents={},files=[],gaps=[],sources={})
+    else:
+        m = program_query(a.pid,False)
+    guide, failures = ({},[]) if a.archive_only or a.manifest else program_guide(a.pid,a.info)
+    rows, observations = program_rows(m,guide,a)
+    gaps = m.get('gaps',[])+failures
+    summary = dict(utc=datetime.now(timezone.utc).isoformat(), archive_utc=m.get('utc'),
+                   scope='manifest' if a.manifest else 'guide' if a.guide_only else 'archive' if a.archive_only else 'combined',
+                   sources=m.get('sources',{}), gaps=gaps, overlap=m.get('overlap',{}),
+                   programs=rows, selection=vars(a))
+    dest.mkdir(parents=True)
+    with (dest/'programs.json').open('x',encoding='utf8') as f:
+        json.dump(summary,f,ensure_ascii=False,indent=2,default=str,allow_nan=False)
+    def table(name, items, empty):
+        with (dest/name).open('x',encoding='utf8',newline='') as f:
+            cols = list(dict.fromkeys(k for item in items for k in item if k!='official')) or empty
+            w = csv.DictWriter(f,cols,extrasaction='ignore')
+            w.writeheader()
+            w.writerows(items)
+    table('programs.csv', rows, ['pid','archive','title'])
+    table('observations.csv', observations, ['pid','parent','band'])
+    table('official.csv',[entry for row in rows for entry in row['official']],['pid','source','url'])
+    print(f'Programs: {len(rows)} | Parent rows: {len(observations)} | Gaps: {len(gaps)} | {dest}')
+    for row in (rows if a.verbose or a.info else rows[:12]):
+        print(row['pid'],row['archive'],row['filters'][:50],(row['title'] or row['targets'])[:100],sep=' | ')
+        if a.info:
+            print('  PI / co-PIs:', row['pi'] or 'unknown', '| Targets:',row['targets'] or 'unknown',
+                  '| Visits:',row['visits'] or 'unknown','| Same-band epochs (lower bound):',row['epochs_lower_bound'] or 'unknown')
+            for item in row['official']:
+                print(' ',item['source'],item['title'],item['url'])
+                if item.get('abstract'):
+                    print(item['abstract'])
+    if gaps:
+        print('Partial report; inspect programs.json before interpreting coverage.',file=sys.stderr)
+        return 1
+    return 0 if rows and (not a.info or all(x['official'] or x['parent_rows'] for x in rows)) else 1
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""Examples:
+  python roman.py archive --list-pids --out programs
+  python roman.py archive --pid 1043 --info --out info1043
+  python roman.py archive --pid 1043 1087 --level 2 --kind cal --save kepler.json --plan
   python roman.py archive 267.278701 -27.542513 --save archive.json
   python roman.py archive --manifest archive.json --level 2 4 --kind cal cat --filters F158 F213 --plan
   python roman.py archive --manifest archive.json --ids 1 3 --out ./data --download
-Coordinates query metadata. Only a frozen manifest plus --download can transfer files.
+Coordinates or PIDs query metadata. Only a frozen manifest plus --download can transfer files.
 Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     p.add_argument('position', nargs='*', metavar='DEG', type=coord.coordinate_float, help='ICRS RA DEC in degrees')
     p.add_argument('--save', type=Path, help='Write full JSON, CSV and summary CSV before selection')
     p.add_argument('--manifest', type=Path, help='Read a frozen inventory without querying the archive')
     for key, convert in [('level', str.upper), ('kind', str.lower), ('filters', str.upper), ('ids', int)]:
         p.add_argument('--' + key, nargs='+', type=convert, action='extend')
-    p.add_argument('--out', type=Path, default=Path('data'))
+    p.add_argument('--out', type=Path, help='Data root or NEW report directory (default Roman_Programs)')
     p.add_argument('--keep-going', action='store_true', help='Continue after exhausted transient retries; still exit nonzero')
     p.add_argument('--all', action='store_true', help='Confirm transfer of every listed product')
     display = p.add_mutually_exclusive_group()
@@ -706,7 +969,16 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     mode.add_argument('--check-origin', action='store_true', help='Resolve selected manifest IDs online without requesting file bytes or showing URLs')
     mode.add_argument('--plan', action='store_true', help='Preview only (default)')
     mode.add_argument('--download', action='store_true', help='Transfer selected manifest entries')
-    for key in ('pid', 'visit', 'detector', 'parent'):
+    listing = p.add_mutually_exclusive_group()
+    listing.add_argument('--list-pids',action='store_true',help='List indexed and documented programs; may scan all metadata')
+    listing.add_argument('--info',action='store_true',help='Describe selected --pid programs, including official details')
+    scope = p.add_mutually_exclusive_group()
+    scope.add_argument('--guide-only',action='store_true',help='Read only IPAC Cycle 1 and STScI commissioning descriptions')
+    scope.add_argument('--archive-only',action='store_true',help='Skip official descriptive pages')
+    p.add_argument('--keyword',help='Case-insensitive report text filter')
+    p.add_argument('--min-epochs',type=int,help='Minimum verified same-point same-band visits separated by >=1 day')
+    p.add_argument('--pid',nargs='+',action='extend',type=program_id,help='Query one or more PIDs directly or filter a coordinate/manifest selection')
+    for key in ('visit', 'detector', 'parent'):
         p.add_argument('--' + key, nargs='+', action='extend')
     for key in ('start', 'end'):
         p.add_argument('--' + key, type=mjd, help='Inclusive UTC ISO or MJD')
@@ -721,6 +993,24 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     a = p.parse_args(argv)
     if a.keep_going and not a.download:
         p.error("--keep-going requires --download")
+    if a.pid:
+        a.pid = list(dict.fromkeys(a.pid))
+    if a.list_pids or a.info:
+        try:
+            if a.min_epochs is not None and a.min_epochs < 1:
+                raise Invalid('Use a positive --min-epochs')
+            if a.out is not None:
+                a.out = a.out.expanduser()
+            return report_programs(a)
+        except Invalid as exc:
+            print('Error:',exc,file=sys.stderr)
+            return 1
+        except Exception as exc:
+            print('Program report failed:',failure_detail(exc),file=sys.stderr)
+            return 1
+    if a.keyword or a.min_epochs is not None or a.guide_only or a.archive_only:
+        p.error('Report options require --list-pids or --info')
+    a.out = a.out or Path('data')
     if a.check_origin and (not a.manifest or not a.ids or a.batch):
         p.error('--check-origin requires --manifest and --ids')
     if a.batch:
@@ -751,11 +1041,23 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
             require(not a.position and not a.save, 'Do not combine --manifest with coordinates or --save')
             doc = json.loads(a.manifest.expanduser().read_bytes())
         else:
-            require(not a.download and len(a.position) == 2, 'Supply RA DEC; --download requires --manifest')
-            doc = freeze(query(coord.validate(*a.position), a))
+            require(not a.download, '--download requires --manifest')
+            if not a.position and a.pid:
+                doc = freeze(program_query(a.pid,True))
+            else:
+                require(len(a.position) == 2, 'Supply RA DEC or --pid')
+                doc = freeze(query(coord.validate(*a.position), a))
             if a.save:
                 save(doc, a.save.expanduser())
         m = load(doc)
+        if m.get('query_pids'):
+            absent = set(m['query_pids']) - {observation(k,v)['pid'].lstrip('0') for k,v in m['parents'].items()}
+            if absent:
+                print('No confirmed public parent rows for PID:', ', '.join(sorted(absent)), file=sys.stderr)
+            if a.download and a.all:
+                require(not absent and not m.get('gaps'), 'Incomplete PID inventory; resolve gaps before full transfer')
+            if not a.download and not a.check_origin:
+                print('PID:', ','.join(m['query_pids']), '| Parents:', len(m['parents']), '| Indices:', m.get('overlap',{}))
         if m.get('gaps'):
             print(f"Warning: {len(m['gaps'])} archive gaps; coverage may be incomplete", file=sys.stderr)
         a.points = positions(a.targets) if a.targets else []
@@ -844,6 +1146,8 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
             if not a.legacy:
                 print(f'Complete: {len(jobs)} files | {amount(total)} | {a.out}', flush=True)
         if not jobs and m.get('gaps'):raise Invalid('Incomplete inventory; coverage unresolved')
+        if m.get('query_pids') and not a.download and (absent or m.get('gaps') or not jobs):
+            return 1
         return 0 if jobs or not m['files'] else 1
     except Invalid as exc:
         print('Error:', exc, file=sys.stderr)

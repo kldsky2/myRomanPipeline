@@ -11,6 +11,7 @@ The goal is one reproducible project recipe per science question. Prefer officia
 | `main` | unchanged | Default stable line. No automatic promotion from a development branch. |
 | `v0.1-nexus` | `integration/nexus-phase1` | Nexus baseline at `9536724`. |
 | `v0.2-science-loop` | `integration/science-loop` | Workflow integration; code baseline `39f6497`. Single-frame control verified, not a general calibration certification. |
+| `v0.5-pid` | new | A09: PID metadata, descriptions and public product inventory on the stable baseline. |
 
 These are development lines, not release tags. New lines use `vMAJOR.MINOR-short-description` in ancestry order. Create a branch when implementation starts, not for an empty placeholder. Reference a full commit for scientific reproduction. To update an existing clean clone on the old science-loop branch (only if the new local name does not exist):
 

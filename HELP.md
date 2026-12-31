@@ -26,6 +26,32 @@ Run `python test_phot_qa.py` separately from the legacy test suite. Test fixture
 
 ## Public archive inventory and opt-in transfers
 
+### Search by program (no sky position required)
+
+```sh
+conda activate roman_analysis
+R="$HOME/soft/myRomanPipeline-pid/roman.py"
+# Quick guide from two official pages, without scanning MAST:
+python "$R" archive --list-pids --guide-only --out ./guide
+python "$R" archive --list-pids --guide-only --keyword microlensing --out ./lensing
+# One PID: observation metadata plus descriptions if published:
+python "$R" archive --pid 1043 --info --out ./p1043
+# Potentially expensive: all matching WFI and CAOM metadata, no product downloads:
+python "$R" archive --list-pids --min-epochs 3 --out ./revisits
+# Inventory, then preview from the same frozen inventory:
+python "$R" archive --pid 1043 1087 --save kepler.json --level 2 --kind cal --out ./data --plan
+python "$R" archive --manifest kepler.json --pid 1043 --filters F062 --level 2 --kind cal --out ./data --plan
+# Review the frozen file inventory by PID without network calls:
+python "$R" archive --manifest kepler.json --list-pids --out ./frozen
+```
+
+Replace only the final product preview's `--plan` with `--download` after checking counts, gaps, space and filters. Use `--all` exactly when all files in the manifest are selected. A full transfer from a PID inventory is refused if there are unresolved gaps or missing PIDs. File IDs belong to one snapshot. With coordinates or `--manifest`, `--pid` filters that selection, not the full program. PID-only `--save` freezes all returned public products before filters. Parent-linked products may include shared mosaics; the parent PID does not establish exclusive provenance.
+
+Reports use new directories. `programs.csv` summarizes unique PIDs, `official.csv` preserves each activity and its source URL, `observations.csv` contains parent metadata and `programs.json` records source diagnostics. A report is not a transfer manifest. `--verbose` shows all matched programs. `--archive-only` omits descriptions. `--guide-only` combines the [commissioning guide](https://roman-docs.stsci.edu/roman-news-hub/roman-commissioning-datasets) and [IPAC Cycle 1](https://roman.ipac.caltech.edu/cycle1-approved-programs); the latter includes non-observing awards. Multi-PID commissioning descriptions are shared, not visit assignments. Only targeted `--info` fetches Cycle 1 abstracts. Keyword search matches available text, not unfetched abstracts. Unavailable fields remain blank. Indexed does not imply publicly downloadable. A nonzero status can indicate partial data; check gaps before interpreting absences. The two indices need not contain identical sets.
+
+Repeated coverage is a conservative lower bound: group recognized WFI exposure IDs, test a fixed sky point near each footprint center (0.025-degree bins) inside every contributing footprint, then count separate visits at least 24 hours apart in the same imaging band. Dithers and detectors cannot multiply one visit. Off-center overlap may be missed. This is not a count of detections, usable pixels or RAPID products. Inventory byte counts and levels are available in offline reports on product manifests, not from a metadata census.
+
+
 ```bash
 R=~/myRomanPipeline/roman.py
 python "$R" archive 267.278701 -27.542513 --save archive.json

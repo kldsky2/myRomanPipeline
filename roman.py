@@ -38,7 +38,8 @@ Stages:
   run      Offline counterpart project: JSON recipe, photometry, matching and QA.
   doctor   Local package inventory without downloads.
   match    Compare L4 centroid and PSF matches to a dual run.
-  archive  Inventory by level, kind, filter or file ID; download only on request.
+  archive  Query by coordinates or --pid; --list-pids / --pid ID --info.
+           Download only from a saved manifest on request.
   l2       Screen individual exposures. See frames.csv and run.json.
            HOLD means that photometry was withheld, not that the flux is zero.
   preview  Make a quick binned image, not a Drizzle science product.
