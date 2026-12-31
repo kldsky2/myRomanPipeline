@@ -2,6 +2,7 @@
 import hashlib, json, math, os, re, sys
 from pathlib import Path
 from datetime import datetime, timezone
+from time import sleep as _retry_sleep
 from collections import Counter
 from functools import lru_cache
 
@@ -69,7 +70,7 @@ def _get_once(s, url, **kw):
         check(r.status_code==200 and 'json' in r.headers.get('Content-Type','').lower(),f'HTTP {r.status_code} or non-JSON response')
         body=r.json()
         for k in ['results','data','products']:
-            if k in body:log['rows']=len(body[k])
+            if isinstance(body, dict) and isinstance(body.get(k), list):log['rows']=len(body[k])
         return body
 
 def online(s, src, pos, stats):
@@ -168,7 +169,78 @@ def search(pos):
         products(s,m)
     return m
 
-def products(s,m):
+def products(s, m, *, runner=None):
+    ids = sorted(m['parents'])
+    batches = [ids[i:i+20] for i in range(0, len(ids), 20)]
+    if runner is not None:
+        results = runner(m, batches)
+    else:
+        results = (fetch_products(s, batch) for batch in batches)
+    merge_products(m, results)
+
+
+def _product_timeout(exc):
+    if isinstance(exc, TimeoutError):
+        return True
+    if isinstance(exc, Invalid):
+        return False
+    import requests
+    from urllib3.exceptions import ReadTimeoutError, ConnectTimeoutError, NewConnectionError
+    # requests may wrap a body read timeout in ConnectionError. Do not
+    # classify arbitrary network errors, TLS, DNS or proxy failures by text.
+    if isinstance(exc, (requests.Timeout, ReadTimeoutError)):
+        return True
+    if isinstance(exc, ConnectTimeoutError):
+        return not isinstance(exc, NewConnectionError)
+    if type(exc) is requests.ConnectionError and exc.args:
+        return isinstance(exc.args[0], (ReadTimeoutError, TimeoutError))
+    return False
+
+
+def _product_page(s, batch):
+    params = {'dataset_ids': ','.join(batch)}
+    for attempt, delay in enumerate((1, 2, None), 1):
+        audit = getattr(s, 'audit', None)
+        start = len(audit) if isinstance(audit, list) else None
+        try:
+            return get(s, LIST_API, params=params)
+        except Exception as exc:
+            if not _product_timeout(exc):
+                raise
+            if start is not None:
+                if len(audit) == start:
+                    audit.append(dict(url=LIST_API, query=dict(params=params)))
+                audit[-1].update(attempt=attempt, error=type(exc).__name__, retry_delay_s=delay)
+                if delay is not None:
+                    audit[-1]['retry_reason'] = 'product timeout'
+            if delay is None:
+                raise
+            _retry_sleep(delay)
+
+
+def fetch_products(s, batch):
+    try:
+        j = _product_page(s, batch)
+        rows = j['products']
+        check(isinstance(rows, list), 'invalid product list')
+        # Only explicit truncation warrants splitting. Never fan out HTTP,
+        # transport, server-message or malformed-response failures.
+        if not j.get('messages') and (j.get('next') or
+                (type(j.get('totalResults')) is int and j['totalResults'] > len(rows))):
+            if len(batch) > 1:
+                mid = len(batch)//2
+                left, a = fetch_products(s, batch[:mid])
+                right, b = fetch_products(s, batch[mid:])
+                return left + right, a + b
+        check(not j.get('messages') and not j.get('next') and
+              j.get('totalResults', len(rows)) == len(rows), 'product list pagination unresolved')
+        check(all(r['dataset'] in batch for r in rows), 'unexpected product parent dataset')
+        return rows, []
+    except Exception as e:
+        return [], [key + ' list_products failed ' + reason(e) for key in batch]
+
+
+def merge_products(m, results):
     parents=m['parents']; gaps=m['gaps']; data={}; blocked=set(); ids=sorted(parents)
     def add(rows,requested):
         check(isinstance(rows,list) and all(r['dataset'] in requested for r in rows),'unexpected product parent dataset')
@@ -195,23 +267,20 @@ def products(s,m):
             except Exception as e:
                 gaps.append(f"{pid} {r.get('filename')} {reason(e)}")
                 if r.get('jdaviz_uri'):blocked.add(r['jdaviz_uri'])
-    def fetch(batch):
-        try:
-            j=get(s,LIST_API,params={'dataset_ids':','.join(batch)})
-            check(not j.get('messages') and not j.get('next') and j.get('totalResults',len(j['products']))==len(j['products']),'product list pagination unresolved')
-            add(j['products'],batch)
-        except Exception as e:
-            if len(batch)>1:
-                mid=len(batch)//2;fetch(batch[:mid]);fetch(batch[mid:]);return
-            gaps.append(batch[0]+' list_products failed '+reason(e))
-    for i in range(0,len(ids),20):fetch(ids[i:i+20])
+    for rows, failures in results:
+        gaps.extend(failures)
+        add(rows, parents)
     found=set()
     for uri,f in sorted(data.items()):
         if uri in blocked:continue
         f['parents']=sorted(set(f['parents']));found.update(f['parents']);m['files'].append(f)
     for pid in sorted(set(ids)-found):gaps.append(pid+' no public files resolved')
+    by_parent = {key: [] for key in parents}
+    for product in m['files']:
+        for key in product['parents']:
+            by_parent[key].append(product)
     for pid,p in parents.items():
-        links=[f for f in m['files'] if pid in f['parents']]
+        links=by_parent[pid]
         ca=p['indices'].get('CAOM');wf=p['indices'].get('WFI')
         if ca and ca.get('dataURL') not in {f['uri'] for f in links}:gaps.append(pid+' CAOM primary product URI not matched')
         if wf and wf.get('levels'):

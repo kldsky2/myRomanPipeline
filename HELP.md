@@ -2,6 +2,10 @@ See [Extensions and additional examples](EXTENSIONS.md) for batch archives, dete
 
 # Roman WFI pipeline: command guide
 
+[SFFT search and peak atlas](DIA.md) — `python roman.py difference atlas -h` for saved detections or `python roman.py difference search -h` for a new pair. A static counterpart is not required. The lower-level `build` and `detect` stages remain available.
+
+[RAPID difference products and alerts](RAPID.md) — `python roman.py rapid -h`.
+
 [Offline project recipes and status codes](WORKFLOW.md) | [PSF/centroid matching](MATCH.md) | [Simulation batches](BATCH.md)
 
 Keep the Python files together. You can work in any directory. The examples use Bash or Zsh and assume an active Python environment with the Roman dependencies. Use `jwst_analysis` for local screening and previews on this workstation. For `core` or `mosaic`, switch to a compatible environment with `romancal` before running the command. All stages use the same interpreter as the launcher.
@@ -24,7 +28,46 @@ Use a COMPLETE or PARTIAL dual, all or crowdscope run, a new destination outside
 
 Run `python test_phot_qa.py` separately from the legacy test suite. Test fixtures are engineering checks only.
 
+## Offline local summary
+
+Run `python ~/soft/myRomanPipeline/roman.py summary` from the directory containing `data/`. Use `--local PATH` for another data root, `--verbose` for per-exposure UTC and MJD, or `--at RA DEC` for L2 WCS footprint selection (not DQ or source detection). Optional `--out NEW` outside the input tree writes `index.html`, `filters.csv`, `exposures.csv`, `files.csv` and `summary.json`. No archive or calibration calls.
+
+The terminal always prints the same overview, including when --out is used. Product totals cover ASDF, Parquet and FITS files; lock and transfer state files are listed separately in files.csv. Hidden files and symlinks are skipped. L2 level matching is case-insensitive. Only standard WFI imaging L2 cal ASDF contributes exposure timing. Group by exposure ID and filter across detector files and copies; reject inconsistent timing beyond 1 ms. First and last are exposure starts; span and adjacent same-filter gap are start-to-start seconds. Total is summed effective duration, not wall time or usable integration at every position. `PARTIAL` exits 1 after reporting errors, skips and conflicts. `NO_L2` means no qualifying local exposures, not a non-detection.
+
 ## Public archive inventory and opt-in transfers
+
+### Search by program (no sky position required)
+
+```sh
+conda activate roman_analysis
+# Quick guide from two official pages, without scanning MAST:
+python ~/soft/myRomanPipeline/roman.py archive --list-pids --guide-only --out ./guide
+python ~/soft/myRomanPipeline/roman.py archive --list-pids --guide-only --keyword microlensing --out ./lensing
+# One PID: observation metadata plus descriptions if published:
+python ~/soft/myRomanPipeline/roman.py archive --pid 1043 --info --out ./p1043
+# Potentially expensive: all matching WFI and CAOM metadata, no product downloads:
+python ~/soft/myRomanPipeline/roman.py archive --list-pids --min-epochs 3 --out ./revisits
+# Inventory, then preview from the same frozen inventory:
+python ~/soft/myRomanPipeline/roman.py archive --pid 1043 1087 --save kepler.json --level 2 --kind cal --out ./data --plan
+python ~/soft/myRomanPipeline/roman.py archive --manifest kepler.json --pid 1043 --filters F062 --level 2 --kind cal --out ./data --plan
+# PID inventory: four concurrent product batches by default, no file transfer:
+python roman.py archive --pid 1043 --level 2 --kind cal --save PID1043.json --out ./data --plan
+# Review the frozen file inventory by PID without network calls:
+python ~/soft/myRomanPipeline/roman.py archive --manifest kepler.json --list-pids --out ./frozen
+```
+
+Live PID inventories use `--source both` by default (CAOM then WFI). For example, `python roman.py archive --pid 1043 --source wfi --save wfi-only.json --plan` queries only WFI parents; `--source caom` queries only CAOM parents. Both still use the shared product-list service. Single-index success means complete within that index only, not a combined PID census. No silent fallback. JSON records `source`, `scope`, actual endpoints, source statistics and requests. Omit `--source` for coordinates, batch, reports, manifest replay and transfers; even explicit `both` is rejected there. WFI mismatches identify failed fields in the gaps without printing server messages or echoed values.
+
+Products are listed in sorted batches of 20 (`--workers 1` for serial, default 4, maximum 8). Index pages and product completions report progress on stderr; product waits refresh every two seconds. ETA is per stage, estimated from this run, excluding reused batches. `--legacy` suppresses live progress. Product-list connect/read timeouts retry the same request after 1 then 2 seconds (three attempts total, retained in `requests`). Exhaustion, other transport errors and HTTP failures become gaps without splitting; only explicit pagination overflow can split a batch.
+
+With `--save PID1043.json`, rerun the same command after interruption. Keep `.PID1043.json.products/` (unchanged for both, including old checkpoints), `.PID1043.json.products.wfi/` or `.PID1043.json.products.caom/` beside the JSON destination, with only one writer. Every run rechecks the selected indices. Only checksummed successful batches matching the source, PID list, endpoints, full parent metadata and batch IDs are reused; their original request audit is marked `resumed`. This cannot detect product-only changes invisible to the indices: use a fresh save name for a fresh query. Gaps or missing PIDs produce a nonzero exit and separate `PID1043.partial-*.json` and CSVs; inspect gaps before interpreting counts. Complete inventory save removes only its own source’s checkpoints, not earlier partial reports. Existing outputs are never replaced. Replay offline with `python roman.py archive --manifest PID1043.json --level 2 --kind cal --out ./data --plan`.
+
+Replace only the final product preview's `--plan` with `--download` after checking counts, gaps, space and filters. Use `--all` exactly when all files in the manifest are selected. A full transfer from a PID inventory is refused if there are unresolved gaps or missing PIDs. File IDs belong to one snapshot. With coordinates or `--manifest`, `--pid` filters that selection, not the full program. PID-only `--save` freezes all returned public products before filters. Parent-linked products may include shared mosaics; the parent PID does not establish exclusive provenance.
+
+Reports use new directories. `programs.csv` summarizes unique PIDs, `official.csv` preserves each activity and its source URL, `observations.csv` contains parent metadata and `programs.json` records source diagnostics. A report is not a transfer manifest. `--verbose` shows all matched programs. `--archive-only` omits descriptions. `--guide-only` combines the [commissioning guide](https://roman-docs.stsci.edu/roman-news-hub/roman-commissioning-datasets) and [IPAC Cycle 1](https://roman.ipac.caltech.edu/cycle1-approved-programs); the latter includes non-observing awards. Multi-PID commissioning descriptions are shared, not visit assignments. Only targeted `--info` fetches Cycle 1 abstracts. Keyword search matches available text, not unfetched abstracts. Unavailable fields remain blank. Indexed does not imply publicly downloadable. A nonzero status can indicate partial data; check gaps before interpreting absences. The two indices need not contain identical sets.
+
+Repeated coverage is a conservative lower bound: group recognized WFI exposure IDs, test a fixed sky point near each footprint center (0.025-degree bins) inside every contributing footprint, then count separate visits at least 24 hours apart in the same imaging band. Dithers and detectors cannot multiply one visit. Off-center overlap may be missed. This is not a count of detections, usable pixels or RAPID products. Inventory byte counts and levels are available in offline reports on product manifests, not from a metadata census.
+
 
 ```bash
 R=~/myRomanPipeline/roman.py
@@ -162,7 +205,7 @@ Archive discovery needs a working connection to MAST. To test the parser offline
 Run these commands in a new working directory. Change `DATA` to point to your own L2 files. The example coordinates are not program defaults. Replace both values together when changing fields.
 
 ```bash
-R="$HOME/Data/ROMAN/Roman_Pipeline_PY/roman.py"
+R="$HOME/soft/myRomanPipeline/roman.py"
 DATA="$HOME/Data/ROMAN/4U 1145-619/data/L2"
 
 # List the matching exposures without writing science products.

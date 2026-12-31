@@ -158,7 +158,12 @@ def plot(out, rows, x, y, animate, unit):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
+    import sys
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in ('build', 'detect', 'atlas', 'search'):
+        from roman_dia import main as dia_main
+        return dia_main(argv)
+    p = argparse.ArgumentParser(description=__doc__, epilog='SFFT: difference search -h for a new pair, atlas -h for saved detections; build / detect remain available (DIA.md).')
     p.add_argument('ra', type=coord.coordinate_float)
     p.add_argument('dec', type=coord.coordinate_float)
     p.add_argument('--reference', required=True)
