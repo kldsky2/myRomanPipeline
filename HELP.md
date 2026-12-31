@@ -1,3 +1,19 @@
+## Everyday CLI
+
+Run in the project folder. `roman.py -h` is the short guide; `roman.py --help-all` retains the complete overview. Named options remain available.
+
+```sh
+R=~/soft/myRomanPipeline/roman.py
+python "$R" summary F062 cal --verbose
+python "$R" archive target.json 13 150
+python "$R" difference A_cal.asdf B_cal.asdf
+python "$R" vet difference --top 10
+python "$R" target difference D00005 D00002
+python "$R" target 180.0 -30.0
+```
+
+Use IDs from that exact manifest or difference run. Archive defaults to local preview; compact transfers require positional IDs and explicit `--download`. Supply actual same-band cal paths in A/B order. Default new outputs: `difference`, `vet_<run>`, `target_<run>`, or `target` for coordinates. Override with `--out`. Follow-up uses `data/L2` unless `--local` is given; L4 overlays remain opt-in. For a centered difference use `difference search RA DEC --pair A B --out NEW`.
+
 See [Extensions and additional examples](EXTENSIONS.md) for batch archives, detector diagnostics, cutouts, field tools, PSF training audits, forced photometry, time series, SEDs, planning and simulations.
 
 # Roman WFI pipeline: command guide
@@ -346,4 +362,22 @@ python roman.py archive --manifest archive.json --ids 24 --plan
 python roman.py archive --manifest archive.json --ids 24 --check-origin
 ```
 
-IDs above are examples, not persistent archive identifiers. `--check-origin` requests resolver metadata online only for explicit frozen IDs; it does not fetch product bytes or print signed URLs. A CAOM metadata timeout is retried once, independently of WFI. Preserve gaps. L1 accepts the dedicated Roman HTTPS endpoint only for matching public uncal objects. `--download` remains a separate explicit operation. Install the whole tree: `coord.py` has been renamed to `roman_coord.py` to prevent shadowing GalSim's external coord package. Never overlay this version onto an older directory containing coord.py.
+IDs above are examples, not persistent archive identifiers. `--check-origin` requests resolver metadata online only for explicit frozen IDs; it does not fetch product bytes or print signed URLs. Transient origin resolution failures are retried after 1/2/4 s. Exhausted IDs are summarized with nonzero exit after checking the next IDs. L1 still needs MAST resolution; PUBLIC alone does not imply anonymous S3 access. A CAOM metadata timeout is retried once, independently of WFI. Preserve gaps. L1 accepts the dedicated Roman HTTPS endpoint only for matching public uncal objects. `--download` remains a separate explicit operation. Install the whole tree: `coord.py` has been renamed to `roman_coord.py` to prevent shadowing GalSim's external coord package. Never overlay this version onto an older directory containing coord.py.
+
+### L1 address resolution
+
+`archive --resolver auto` (default) prefers Astroquery MastMissions for L1. With missing or incompatible Astroquery it can fall back to the previous MAST JSON API. Other levels retain existing behavior. `--resolver astroquery` selects only the Astroquery gateway; `--resolver legacy` selects the old resolver. These switches affect address resolution, not inventory queries. Both need a working connection to MAST. The adapter fixes the mission to roman_wfi and uses a restricted anonymous session to read redirect headers only. It uses internal session and mission-list attributes tested with Astroquery 0.4.12; rerun test_archive_l1 after upgrades. Signed links are transient; never paste them into logs.
+
+```sh
+python ~/soft/myRomanPipeline/roman.py archive --manifest target.json --ids 13 150 --level 1 --kind uncal --out ./data --resolver astroquery --check-origin
+```
+
+Replace the example IDs with IDs from your own manifest. Replace `--check-origin` with `--download --keep-going` only after confirming selection. Resolution is not a transfer test.
+
+## Offline full-frame candidate checks
+
+```sh
+python ~/soft/myRomanPipeline/roman.py vet --difference ./difference --local ./data/L2/F062 --l4 ./data/L4 --sources D00005 D00002 --out ./vet_selected
+```
+
+Use a new output directory. Replace `--sources ...` with `--top 10` for ranked review. Omit `--l4` if catalogs are unavailable. Screen.csv keeps every input rank. R = |AB + BA| / (|AB| + |BA|); opposite signs with R <= 0.35 indicate approximate reversal, not independent evidence. Selected IDs are local to Rank.csv. Replay.csv checks repeatability. Read Vetting.pdf alongside Frames.csv and Vetting.csv. FITTED means the fit ran. Diagnostic contrast >= 5, residual fraction > 0.65 and excess concentration > 0.10 are review heuristics, not calibrated significance or rejection criteria. HOLD is not valid photometry; edge and missing data are not upper limits. Check discovery_status in run.json before interpreting coverage.

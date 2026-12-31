@@ -9,18 +9,89 @@ TOOLS = dict(qa='phot_qa.py', archive='roman_archive.py', phot='roman_phot.py', 
              mosaic='wfi_stage1.py', review='review_mosaic.py', test='test_rwfi_offline.py')
 
 
-EXTENSIONS = 'gaia catalog detector cutout psf forced target inject viewer timing difference rapid sed planning spectra shape'.split()
+EXTENSIONS = 'gaia catalog detector cutout psf forced target vet inject viewer timing difference rapid sed planning spectra shape'.split()
 TOOLS.update(summary='roman_summary.py', run='roman_project.py', match='phot_audit.py', doctor='roman_doctor.py')
 TOOLS.update({name:'roman_'+name+'.py' for name in EXTENSIONS})
 
 
+QUICK = """Roman WFI | 常用命令（在项目目录运行）
+  python roman.py summary F062 cal --verbose       查看本地文件
+  python roman.py archive RA DEC --save archive.json  查询归档（联网）
+  python roman.py archive archive.json 8 145       预览清单中的编号，不下载
+  python roman.py difference A_cal.asdf B_cal.asdf  同滤光片全场差分
+  python roman.py vet difference --top 10          复核前 10 名
+  python roman.py target difference D00005 D00002  成像、光变与 SED
+  python roman.py target RA DEC                    固定坐标测光，输出 target
+
+简写默认读取 data/L2；差分输出 difference，复核和追踪输出 vet_目录名、target_目录名。
+已有结果不会覆盖；用 --out 指定新目录。归档下载须明确指定 --download。
+完整说明：python roman.py --help-all    参数：python roman.py 命令 --help"""
+
+
+def compact(name, args):
+    """Expand only new positional forms. Never infer a manifest or request a transfer."""
+    import re
+    if not args or args[0].startswith('-'):
+        return args
+    first, *rest = args
+    opts = {x.split('=', 1)[0] for x in args if x.startswith('--')}
+    if name == 'archive' and first.lower().endswith('.json'):
+        ids = []
+        while rest and not rest[0].startswith('-'):
+            if not re.fullmatch('[1-9][0-9]*', rest[0]):
+                raise ValueError('Expected positive IDs after the manifest')
+            ids.append(rest.pop(0))
+        if any('--ids'.startswith(x) or '--manifest'.startswith(x) or '--all'.startswith(x) for x in opts):
+            raise ValueError('Do not mix compact and explicit manifest or ID selection')
+        if not ids and any('--download'.startswith(x) for x in opts):
+            raise ValueError('List IDs explicitly for downloads or use the full --manifest syntax')
+        return ['--manifest',first] + (['--ids',*ids] if ids else []) + rest
+    if name == 'summary':
+        fields, kinds = [], []
+        rest = args.copy()
+        while rest and not rest[0].startswith('-'):
+            item = rest.pop(0)
+            (fields if item.upper() in coord.FILTERS else kinds).append(item)
+        if (fields and opts.intersection({'--filters','--filter'})) or (kinds and '--kind' in opts):
+            raise ValueError('Specify each filter or product selection only once')
+        return (['--filters',*fields] if fields else []) + (['--kind',*kinds] if kinds else []) + rest
+    if name == 'difference' and len(args) >= 2 and all(x.endswith('_cal.asdf') for x in args[:2]):
+        return ['search','--pair',*args[:2],'--full-frame',*args[2:]] + ([] if '--out' in opts else ['--out','difference'])
+    source_ids = bool(rest and re.fullmatch(r'D[0-9]+', rest[0]))
+    if (name == 'target' and len(args) >= 2 and not source_ids
+            and not opts.intersection({'--difference','--plot-only','--sources','--top'})):
+        try:
+            coord.validate(*map(coord.coordinate_float, args[:2]))
+        except (ValueError, argparse.ArgumentTypeError):
+            return args
+        return args + ([] if '--local' in opts else ['--local','data/L2']) + ([] if '--out' in opts else ['--out','target'])
+    if name in ('vet','target'):
+        if name == 'target' and not (source_ids or '--top' in opts or '--sources' in opts):
+            return args
+        ids = []
+        while rest and re.fullmatch('D[0-9]+',rest[0]):
+            ids.append(rest.pop(0))
+        if '--difference' in opts or (ids and opts.intersection({'--sources','--top'})):
+            raise ValueError('Use a single difference directory and source list')
+        if '--local' not in opts:
+            rest += ['--local','data/L2']
+        if '--out' not in opts:
+            rest += ['--out',name+'_'+(Path(first).name or 'run')]
+        return ['--difference',first] + (['--sources',*ids] if ids else []) + rest
+    return args
+
+
 def main():
     args=sys.argv[1:]
+    if not args or args[0] in ('-h','--help'):
+        print(QUICK)
+        return 0
     if args and args[0] in TOOLS:
         name=args.pop(0)
+        args=compact(name,args)
     else:
         name='l2'
-        if not args or args[0] in ('-h','--help'):
+        if args[0]=='--help-all':
             print('''Roman WFI | Coordinate-based imaging tools
 
 Usage:
@@ -60,6 +131,7 @@ Optional tools (use STAGE -h; different input schemas, see EXTENSIONS.md):
   cutout     Celestial FITS/ASDF crop to FITS, grid and ellipse
   psf        STPSF field/grid generation or reference-star checks
   forced     Fixed-position aperture and optional PSF fluxes
+  vet        Screen full-frame SFFT peaks and inspect selected local exposures
   target     Follow Rank.csv IDs or RA DEC on local WFI L2 exposures (offline)
   inject     Paired blank and forced injection trials
   viewer     Local HTML blink, overlays and candidate tables

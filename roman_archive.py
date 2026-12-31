@@ -379,6 +379,38 @@ def product_url(session, f):
         check_status(r, 200)
         require('json' in r.headers.get('Content-Type', '').lower(), 'MAST resolution failed')
         url = r.json()['url']
+    return validate_origin(url, f)
+
+
+def official_url(session, f):
+    """Use Astroquery's Roman resolver, with a metadata-only anonymous transport."""
+    from urllib.parse import quote
+    from astroquery.mast import MastMissions
+    uri = f['uri']
+    require(f.get('access') == 'PUBLIC' and uri == coord.PREFIX + f['name'],
+            'Expected a public Roman product')
+    mission = 'roman_wfi'
+    endpoint = 'https://mast.stsci.edu/search/roman_wfi/api/v0.1/retrieve_product?product_name=' + quote(uri, safe='')
+
+    class Gateway:
+        def request(self, method, url, **kwargs):
+            require(method.lower() == 'get' and url == endpoint and kwargs.get('allow_redirects') is False,
+                    'Unexpected Astroquery request; check installed version')
+            with session.get(url, stream=True, allow_redirects=False, timeout=(8, 30)) as response:
+                if response.status_code not in (302, 303, 307, 308):
+                    check_status(response, 302)
+                require(bool(response.headers.get('Location')), 'No Roman cloud location')
+                return response
+
+    client = MastMissions(mission=mission)
+    # Keep the mission fixed: discovery otherwise makes an unrelated /docs request.
+    client._available_missions = [mission]
+    client._session = Gateway()
+    result = client.get_cloud_uri_map(products=[uri], full_url=True, verbose=False)
+    return validate_origin((result or {}).get(uri), f)
+
+
+def validate_origin(url, f):
     require(isinstance(url, str) and url.startswith('https://') and '#' not in url
             and not re.search(r'[\x00-\x20\x7f]', url), 'Invalid storage transport')
     try:
@@ -450,9 +482,36 @@ def listed_object(session, key, size, prior):
     return PUBLIC_BUCKET + key, tag
 
 
+def probe_origin(session, f, previous):
+    """Retry transient resolution errors without fetching product bytes."""
+    from requests import exceptions as net
+    for attempt in range(len(BACKOFF) + 1):
+        try:
+            return resolve_public(session, f, previous)
+        except (net.SSLError, net.ProxyError):
+            raise
+        except (Transient, net.ConnectionError, net.Timeout, ConnectionError, TimeoutError) as exc:
+            detail = str(exc) if isinstance(exc, Transient) else failure_detail(exc)
+            stage = 'MAST resolution' if f.get('level') == '1' else 'origin resolution'
+            if attempt == len(BACKOFF):
+                raise Exhausted(f"ID {f['id']} {stage}: {detail}; retries exhausted") from None
+            delay = BACKOFF[attempt]
+            print(f"ID {f['id']} {stage}: {detail}; retry {attempt+1}/{len(BACKOFF)} in {delay}s",
+                  file=sys.stderr, flush=True)
+            time.sleep(delay)
+
+
 def resolve_public(session, f, prior=None):
     """Only switch on a transient MAST resolution failure, never on a data GET."""
     from requests import exceptions as net
+    mode = getattr(session, 'roman_resolver', 'auto')
+    if mode == 'astroquery' or (mode == 'auto' and f.get('level') == '1'):
+        try:
+            return official_url(session, f), prior, 'MAST Astroquery'
+        except (ImportError, AttributeError, TypeError) as exc:
+            if mode == 'astroquery':
+                raise Invalid('Need compatible Astroquery with Roman get_cloud_uri_map (tested 0.4.12)') from None
+            print('Astroquery unavailable or incompatible; using MAST JSON resolver', file=sys.stderr)
     try:
         return product_url(session, f), prior, 'MAST'
     except (Transient, net.ConnectionError, net.Timeout, ConnectionError, TimeoutError) as exc:
@@ -519,7 +578,7 @@ class Progress:
         done = self.other + n
         return (f'File {amount(n)}/{amount(self.size)} {n*100/self.size:.1f}% | '
                 f'Total {amount(done)}/{amount(self.total)} {done*100/self.total:.1f}% | {self.speed}'
-                + (' S3' if self.route != 'MAST' else ''))
+                + (' S3' if self.route == 'public S3 fallback' else ' Astroquery' if self.route == 'MAST Astroquery' else ''))
 
     def update(self, n):
         now = time.monotonic()
@@ -544,7 +603,7 @@ class Progress:
         if len(line) > limit:
             line = (f'File {n*100/self.size:.1f}% | Total {amount(self.other+n)}/{amount(self.total)} '
                     f'{(self.other+n)*100/self.total:.1f}% | {self.speed}'
-                    + (' S3' if self.route != 'MAST' else ''))
+                    + (' S3' if self.route == 'public S3 fallback' else ' Astroquery' if self.route == 'MAST Astroquery' else ''))
         if len(line) > limit:
             line = f'F:{n*100//self.size}% T:{(self.other+n)*100//self.total}% {self.speed}'
         line = line[:limit]
@@ -969,6 +1028,8 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     p.add_argument('--save', type=Path, help='Write full JSON, CSV and summary CSV before selection; PID queries auto-resume successful batches after rechecking indices; gaps use a separate partial name')
     p.add_argument('--source', choices=('wfi','caom','both'), help='Live PID inventory only: parent indices (default both); single-index counts are limited to that index')
     p.add_argument('--workers', type=int, choices=range(1, 9), help='PID product metadata only (default 4; 1 serial); progress and ETA on stderr')
+    p.add_argument('--resolver', choices=['auto','astroquery','legacy'], default='auto',
+                   help='Origin resolution: auto prefers Astroquery for L1; legacy uses MAST JSON')
     p.add_argument('--manifest', type=Path, help='Read a frozen inventory without querying the archive')
     for key, convert in [('level', str.upper), ('kind', str.lower), ('filters', str.upper), ('ids', int)]:
         p.add_argument('--' + key, nargs='+', type=convert, action='extend')
@@ -1139,10 +1200,17 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
         if a.check_origin:
             require(jobs, 'No matching files')
             with coord.public_session() as session:
+                session.roman_resolver = a.resolver
+                unresolved = []
                 for f, offset, previous in probes:
-                    print('Checking ID', f['id'])
-                    url, tag, route = resolve_public(session, f, previous)
-                    if route != 'MAST':
+                    print('Checking ID', f['id'], flush=True)
+                    try:
+                        url, tag, route = probe_origin(session, f, previous)
+                    except Exhausted as exc:
+                        print(exc, file=sys.stderr, flush=True)
+                        unresolved.append(str(f['id']))
+                        continue
+                    if route == 'public S3 fallback':
                         size = f['size']
                         start = offset if offset < size else 0
                         headers = {'Range': f'bytes={start}-{size-1}', 'If-Match': tag}
@@ -1155,9 +1223,12 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
                         route += f' (HEAD 206, offset {start})'
                     print('Accepted HTTPS origin:', urlsplit(url).hostname, route,
                           'filename matches; no file bytes requested')
+                if unresolved:
+                    raise Invalid('Unresolved IDs: ' + ', '.join(unresolved))
         if a.download and pending:
             failed = []
             with coord.public_session() as session:
+                session.roman_resolver = a.resolver
                 for index, (f, path, offset) in enumerate(pending, 1):
                     progress = None if a.legacy else Progress(index, len(pending), f, received - offset, total)
                     try:

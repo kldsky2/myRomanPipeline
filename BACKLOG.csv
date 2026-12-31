@@ -3,7 +3,7 @@ A01,1,Bug,P0,Retest,v0.4,Support verified official storage endpoints,
 A02,1,Bug,P0,Retest,v0.4,"Separate host, path and filename validation errors",
 A03,1,Validation,P0,Retest,v0.4,Redact download diagnostics,
 A04,1,Feature,P0,Backlog,v0.4,Prefer official Astroquery transfer interfaces,
-A05,1+3,Validation,P0,Field test,v0.4,Verify public S3 fallback for transient MAST resolution failures,Metadata and range HEAD checked; full payload resume pending
+A05,1+3,Validation,P0,Field test,v0.4,Verify public S3 fallback for transient MAST resolution failures,L2-L4 metadata and range HEAD checked; L1 MastMissions and legacy reset before HTTP; adapter and retry tests passed; anonymous L1 HEAD and full payload resume pending
 A06,1,Feature,P1,Retest,v0.4,Bound CAOM retries and track query states independently,
 A07,1,Validation,P1,Retest,v0.4,Regress storage path changes,
 A08,2,Feature,Unranked,Proposed,v0.4,Export structured sanitized preflight results,
@@ -180,3 +180,5 @@ RAP03,3,Science,P1,Retest,v0.4,SFFT pair search and cached peak atlas with optio
 A10,3,Feature,P1,Field test,v0.7,Offline file and WFI exposure summary,Local WFI metadata and terminal report verified; transfer sidecars excluded; verify absolute product paths and intersect kind with filter selection
 RAP04,3,Feature,P1,Local candidate,v0.8,Coordinate-free tiled bidirectional SFFT over common sky,Synthetic signed recovery and seam and mask tests passed; flux bias and field validation pending
 F41,3,Feature,P0,Local candidate,v0.8,Fixed-coordinate target follow-up from difference IDs with light curves and SED,Synthetic signed recovery and mask checks passed; cached grids with optional per-exposure L4 overlays and WFI labels and separate LC/SED verified; validate crowded fields against controls and official measurements
+RAP05,3,Science,P0,Local candidate,Review,Offline full-frame SFFT candidate review with native controls,Offline replay tested; preserve quality holds; retest with injections and independent detector evidence
+F42,3,Feature,P1,Local candidate,Review,Short everyday roman.py workflows without breaking named options,Check ID and coordinate dispatch and conflicting selections; require explicit downloads; compare short and full local commands

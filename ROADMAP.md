@@ -4,6 +4,10 @@
 
 The goal is one reproducible project recipe per science question. Prefer official products and supported APIs. Add a separate method only where it answers a documented need. A completed run is not a detection or a statement of photometric accuracy.
 
+A05: L1 now prefers MastMissions; compare --resolver astroquery and legacy on an independent network with explicit frozen IDs. Require a validated object path and anonymous size/version and range HEAD checks before enabling direct S3. Resolver resets do not establish permission denial. No product transfer during preflight.
+
+F42: Compact CLI in roman.py only. Keep named options and full help. Compare local inventories and selection with long forms; no automatic transfer or implicit pair selection.
+
 ## Branches and scope
 
 | Branch | Former name | Scope |
@@ -64,3 +68,5 @@ Initial import: 123 baseline records, 39 phase-two records and 21 phase-three re
 2. Recorded state is the latest imported note per ID, not a fresh audit of every feature. P0 takes precedence over P1 and P2; Unranked means no priority was recorded. Planning tracks are proposed review windows, not delivery promises. Review means unallocated; Research runs alongside milestones.
 3. For each change record an acceptance criterion, tested scope, commit or PR, remaining limitations and next test. Distinguish local checks, Nexus execution and scientific validation. Retain failed cases. Use synthetic or public examples only; never commit private logs, data, absolute paths or credentials.
 4. Before merging, check unique IDs, reconcile counts, run relevant regressions and verify the intended branch and deployment commit. Update this page and the register together.
+
+RAP05: Offline review of RAP04 candidates. Local tests cover reversal and masked residuals. Require injections and independent detector checks before assigning reliability.
