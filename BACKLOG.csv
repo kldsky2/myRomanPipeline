@@ -7,6 +7,7 @@ A05,1+3,Validation,P0,Field test,v0.4,Verify public S3 fallback for transient MA
 A06,1,Feature,P1,Retest,v0.4,Bound CAOM retries and track query states independently,
 A07,1,Validation,P1,Retest,v0.4,Regress storage path changes,
 A08,2,Feature,Unranked,Proposed,v0.4,Export structured sanitized preflight results,
+A09,3,Feature,P0,Retest,v0.5,Coordinate-free PID discovery and program inventory,Guide checked; live MAST and transfer pending
 C01,3,Science,P0,Field test,v0.5,Compare centroid and PSF matching at two radii while retaining labels,Check mutual IDs at 0.05 and 0.10 arcsec
 C02,3,Science,P0,Conditional test,Research,Test neighbor deletion with explicit refit constraints and independent exposures,Fixed background and other sources; not independent detection
 C03,3,Science,P0,Open,Research,Save failed residuals and masks; distinguish saturated wings from spurious components,Control passed; target measurement remains rejected
@@ -173,3 +174,6 @@ W02,3,Validation,P1,Standalone tested,v0.3,"Unify dependency import, reference c
 W03,3,Feature,P0,Monitoring,v0.3,Warn about context-specific calibration risks without changing fluxes,Check recorded context and retain unmodified flux
 W04,3,Bug,P1,Open,v0.3,Propagate actual catalog provenance and fingerprints separately from access mode,Compare archive vs local rerun provenance through all outputs
 W05,3,Feature,P0,Local candidate,v0.3,Persist official results first; isolate auxiliary failure and require explicit refitting,Local catalog comparison and auxiliary failure tested; rerun and deployment pending
+RAP01,3,Feature,P1,Retest,v0.4,Read IPAC Rally products and alerts,Offline fixtures passed; remote product comparison pending
+RAP02,3,Feature,P1,Retest,v0.4,Build registered local reference and differences,IPAC SFFT plus local ZOGY and cross; field checks pending
+RAP03,3,Science,P1,Retest,v0.4,Search signed peaks and compare fixed-position flux with CrowdScope,Empirical scores only; validate false positives and recovery

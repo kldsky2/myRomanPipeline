@@ -9,7 +9,7 @@ TOOLS = dict(qa='phot_qa.py', archive='roman_archive.py', phot='roman_phot.py', 
              mosaic='wfi_stage1.py', review='review_mosaic.py', test='test_rwfi_offline.py')
 
 
-EXTENSIONS = 'gaia catalog detector cutout psf forced inject viewer timing difference sed planning spectra shape'.split()
+EXTENSIONS = 'gaia catalog detector cutout psf forced inject viewer timing difference rapid sed planning spectra shape'.split()
 TOOLS.update(run='roman_project.py', match='phot_audit.py', doctor='roman_doctor.py')
 TOOLS.update({name:'roman_'+name+'.py' for name in EXTENSIONS})
 
@@ -38,7 +38,8 @@ Stages:
   run      Offline counterpart project: JSON recipe, photometry, matching and QA.
   doctor   Local package inventory without downloads.
   match    Compare L4 centroid and PSF matches to a dual run.
-  archive  Inventory by level, kind, filter or file ID; download only on request.
+  archive  Query by coordinates or --pid; --list-pids / --pid ID --info.
+           Download only from a saved manifest on request.
   l2       Screen individual exposures. See frames.csv and run.json.
            HOLD means that photometry was withheld, not that the flux is zero.
   preview  Make a quick binned image, not a Drizzle science product.
@@ -61,7 +62,8 @@ Optional tools (use STAGE -h; different input schemas, see EXTENSIONS.md):
   inject     Paired blank and forced injection trials
   viewer     Local HTML blink, overlays and candidate tables
   timing     Same-band relative photometry, periodogram and folding
-  difference Aligned FITS difference photometry and optional GIF
+  rapid      RAPID Rally index, image quicklook and alert light curves (see RAPID.md)
+  difference Local DIA: build / detect (DIA.md); legacy aligned FITS and GIF
   sed        AB, colors, extinction and Synphot model comparison
   planning   Visibility, S/N, check, simulate, review and recovery
   spectra    Rectified stamp extraction, not a grism calibration

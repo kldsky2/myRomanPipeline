@@ -210,8 +210,12 @@ def products(s,m):
         if uri in blocked:continue
         f['parents']=sorted(set(f['parents']));found.update(f['parents']);m['files'].append(f)
     for pid in sorted(set(ids)-found):gaps.append(pid+' no public files resolved')
+    by_parent = {key: [] for key in parents}
+    for product in m['files']:
+        for key in product['parents']:
+            by_parent[key].append(product)
     for pid,p in parents.items():
-        links=[f for f in m['files'] if pid in f['parents']]
+        links=by_parent[pid]
         ca=p['indices'].get('CAOM');wf=p['indices'].get('WFI')
         if ca and ca.get('dataURL') not in {f['uri'] for f in links}:gaps.append(pid+' CAOM primary product URI not matched')
         if wf and wf.get('levels'):
