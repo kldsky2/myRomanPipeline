@@ -36,6 +36,7 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     p.add_argument('--plan',action='store_true',help='List input candidates only; do not fit or stage files')
     p.add_argument('--limit',type=int,default=20,help='Nearest CrowdScope sources in atlases; zero disables source pages only')
     p.add_argument('--no-figures',action='store_true',help='Write tables without rendering figures')
+    p.add_argument('--max-iterations', type=int, help='CrowdScope outer search rounds (3..12, default 5). Keeps early stop and per-exposure residual grading.')
     p.add_argument('--dq-policy',choices=('strict','official','adaptive'),help=(
         'CrowdScope only, not mosaic/resampling or RomanCal catalog settings. Strict (default): '
         'DQ=DQ2=0. Official: audit DO_NOT_USE-clear candidates, retaining strict precision vetoes '
@@ -44,7 +45,7 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     p.add_argument('--method','--mode',choices=['l4','official','crowdscope','all','dual'],default='dual',
                    help='l4: Parquet only; official: rerun RomanCal only; crowdscope: blind fit only; all: three separate branches; dual: legacy auto reference')
     p.add_argument('--plot-only',action='store_true',help='Rebuild reports under an existing --out, using its method and radius')
-    p.add_argument('--diagnostics',action='store_true',help='Also create native exposure and individual fit diagnostics (requires L2)')
+    p.add_argument('--diagnostics',action='store_true',help='Also create native exposure and individual fit diagnostics (requires L2). Core residual scale: <=3 GOOD, <=5 ACCEPTABLE, <=6 WARNING; <=10 POOR and >10 SEVERE are diagnostic only.')
     select_ids=p.add_mutually_exclusive_group()
     select_ids.add_argument('--sources',nargs='+',metavar='ID',help='CrowdScope IDs in display order, e.g. S0001 C000056')
     select_ids.add_argument('--source-file',type=Path,help='One ID per line or CSV with source_id,alias')
@@ -56,6 +57,9 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     p.add_argument('--psf-max-stars',type=int,help='Training star cap per exposure, 16..14000')
     p.add_argument('--psf-exclude',type=float,help='Central exclusion radius in detector pixels (default 90)')
     o=p.parse_args()
+    if o.max_iterations is not None and (not 3 <= o.max_iterations <= 12 or o.plot_only or o.method in ('l4','official')):
+        p.error('--max-iterations requires a new CrowdScope search and a value from 3 to 12')
+    o.max_iterations = o.max_iterations or 5
     if o.dq_policy and (o.method in ('official','l4') or o.plot_only):
         p.error('--dq-policy applies only to new CrowdScope fits')
     o.dq_policy=o.dq_policy or 'strict'
@@ -136,18 +140,38 @@ def execute(o,out,products,cache,summary):
         import phot_crowd
         print('Independent CrowdScope fit:',len(paths),'exposures',flush=True)
         summary['training']=o.training
+        summary['max_iterations']=o.max_iterations
         summary['dq_policy']=o.dq_policy
         summary['dq_counts']=[]
+        summary['residuals']=[]
         crowd=phot_crowd.run(paths,o.ra,o.dec,o.radius,out/'crowdscope',options=o.training,
-                             dq_policy=o.dq_policy,tables_only=o.no_figures,dq_counts=summary['dq_counts'])
+                             dq_policy=o.dq_policy,tables_only=o.no_figures,dq_counts=summary['dq_counts'],
+                             max_iterations=o.max_iterations,residuals=summary['residuals'])
         crowd['source_id']=crowd.source_id.map(lambda k:f'C{int(k):06d}')
         if crowd.duplicated(['file','source_id']).any() or set(crowd.file)!=set(manifest.file):
             raise ValueError('Invalid CrowdScope exposure keys')
         crowd.to_csv(out/'crowdscope'/'photometry.csv',index=False)
-        summary['sources']=crowd.source_id.nunique()
+        ok=crowd.flag=='OK'
+        summary['sources']=int(crowd.loc[ok,'source_id'].nunique())
+        summary['ok_measurements']=int(ok.sum())
+        diagnostic=crowd.residual_quality.isin(phot_crowd.DIAGNOSTIC_ONLY)
+        summary['diagnostic_only_frames']=int(crowd.loc[diagnostic,'file'].nunique())
+        if not ok.any():
+            summary.update(status='FAILED',figures='skipped',reason='No OK CrowdScope measurements')
+            crowd.to_csv(out/'photometry.csv',index=False)
+            if o.diagnostics and not o.no_figures:
+                import numpy as np
+                from phot_figures import _cached_diagnostic, _save
+                summary['figures']='failed'
+                for name in manifest.file:
+                    stem=Path(name).stem
+                    with np.load(out/'crowdscope'/(stem+'.npz'),allow_pickle=False) as z:
+                        _save(_cached_diagnostic(z,name),out/'figures'/('diagnostic_'+stem))
+                summary['figures']='diagnostics_only'
+            raise ValueError(summary['reason']+'; diagnostic tables and caches retained')
     branches={'l4':['l4'],'official':['official'],'crowdscope':[],
               'dual':['dual'],'all':['l4','official']}[o.method]
-    refs={}; logs={};partial=False
+    refs={}; logs={};partial=bool(do_crowd and diagnostic.any())
     for key in branches:
         branch=copy(o);branch.official={'l4':'archive','official':'rerun','dual':o.official}[key]
         folder=out/('l4' if key=='l4' else 'official')
@@ -172,8 +196,17 @@ def execute(o,out,products,cache,summary):
         cat['class_code']='-';cat=cat.sort_values('distance_arcsec');phot=crowd
     else:
         rows=[];stats=[]
+        excluded=set(crowd.loc[diagnostic,'file'])
+        grades=crowd.drop_duplicates('file').set_index('file')
         for key in branches:
-            master,pairs=compare(crowd,refs[key],logs[key],o)
+            # Do not let even a positional match on an excluded frame change class C.
+            master,pairs=compare(crowd[~diagnostic],refs[key][~refs[key].file.isin(excluded)],
+                                 [r for r in logs[key] if r['file'] not in excluded],o)
+            for col in ('residual_quality','residual_scale'):
+                pairs[col]=pairs.file.map(grades[col])
+            if excluded:
+                extra=crowd[diagnostic].assign(status='diagnostic_only',strict=False,class_code='E',ambiguous=False)
+                pairs=pd.concat([pairs,extra],ignore_index=True)
             pairs['reference']=key
             if not rows:cat=master
             else:
@@ -234,6 +267,7 @@ def main():
         with TemporaryDirectory(dir=out,prefix='.staging-') as cache:
             execute(o,out,products,Path(cache),summary)
     except Exception as exc:
+        summary['status']='FAILED'
         summary['error_type']=type(exc).__name__
         raise
     finally:

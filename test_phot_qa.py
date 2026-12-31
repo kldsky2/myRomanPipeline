@@ -19,6 +19,20 @@ import phot_crowd as crowd
 import phot_qa as qa
 
 
+class SearchRounds(unittest.TestCase):
+    def test_iterations(self):
+        import roman_phot
+        import sys
+        argv=['roman.py','10','-20','--method','crowdscope']
+        with patch.object(sys,'argv',argv):
+            self.assertEqual(roman_phot.arguments().max_iterations,5)
+        with patch.object(sys,'argv',argv+['--max-iterations','8']):
+            self.assertEqual(roman_phot.arguments().max_iterations,8)
+        for n in (0,2,13):
+            with self.assertRaises(ValueError):
+                crowd._search([],3,None,max_iterations=n)
+
+
 class TestSparseNormal(unittest.TestCase):
     def test_restart_real_cg(self):
         # SPD Gram chain of overlapping pairs, not an exposure or PSF fit.
@@ -153,8 +167,13 @@ class TestResidualGate(unittest.TestCase):
 
     def test_strict_boundary_and_no_figures(self):
         with patch.object(crowd, '_diagnostic_figure') as draw:
-            crowd._check_residuals(self.frames[:1], self.out, None)
-            for s in (np.nextafter(5., np.inf), np.nan, np.inf):
+            for limit, left, right in [(3., 'GOOD', 'ACCEPTABLE'), (5., 'ACCEPTABLE', 'WARNING'),
+                                       (6., 'WARNING', 'POOR'), (10., 'POOR', 'SEVERE')]:
+                self.assertEqual(crowd._quality(limit), left)
+                self.frames[1].sigma = np.nextafter(limit, np.inf)
+                self.assertEqual(crowd._quality(self.frames[1].sigma), right)
+                crowd._check_residuals(self.frames, self.out, None)
+            for s in (np.nan, np.inf, -np.inf):
                 self.frames[1].sigma = s
                 with self.assertRaisesRegex(ValueError, 'f1.asdf: unacceptable residual noise scale'):
                     crowd._check_residuals(self.frames, self.out, {'tables_only': True})
@@ -162,12 +181,13 @@ class TestResidualGate(unittest.TestCase):
         self.assertFalse(list(self.out.iterdir()))
 
     def test_mask_residual_and_rejection(self):
-        with self.assertRaisesRegex(ValueError, '5.067203099966718'):
+        self.frames[1].sigma = np.nan
+        with self.assertRaisesRegex(ValueError, 'noise scale nan'):
             crowd._check_residuals(self.frames, self.out, None)
         folder = self.out/'rejected_diagnostics'
         self.assertEqual({p.stem for p in folder.glob('*.pdf')}, {'f0', 'f1', 'f2'})
         self.assertTrue((folder/'f1_failed_residual.png').read_bytes().startswith(b'\x89PNG'))
-        self.assertIn('limit 5', (folder/'FAILED.txt').read_text())
+        self.assertIn('noise scale nan', (folder/'FAILED.txt').read_text())
         f = self.frames[1]
         fig = crowd._diagnostic_figure(f.name, f.data-f.bg, f.model, f.valid, f.sigma, 'FAILED FRAME')
         obs, _, model, residual, norm = [ax.images[0] for ax in fig.axes]
@@ -179,10 +199,114 @@ class TestResidualGate(unittest.TestCase):
 
     def test_multiple_errors_keep_original_reason(self):
         self.frames[0].model[0, 0] = np.nan
+        self.frames[1].sigma = np.inf
         with patch.object(crowd, '_diagnostic_figure', side_effect=OSError('disk full')) as draw:
-            with self.assertRaisesRegex(ValueError, 'non-finite model.*5.067203.*disk full'):
+            with self.assertRaisesRegex(ValueError, 'non-finite model.*scale inf.*disk full'):
                 crowd._check_residuals(self.frames, self.out, {})
             self.assertEqual(draw.call_count, 5)
+
+    def fixture(self, i, sigma):
+        y, x = np.mgrid[-20:21, -20:21]
+        data = 2.*x
+        dq = np.zeros_like(x, dtype=np.uint32)
+        err = np.full_like(data, 2.)
+        valid, w, counts = crowd._pixels(data, err, dq, dq, 'strict')
+        coef = np.zeros((10, 2))
+        coef[:3] = [[20, 20], [300, 0], [0, 300]]
+        name = f'r{i:019d}_0001_wfi16_f158_cal.asdf'
+        return SimpleNamespace(name=name, band='F158', sigma=sigma, sky=None, data=data, sci=data,
+                               dq=dq, dq2=dq, w=w, e=err, dq_counts=counts, valid=valid,
+                               core=np.hypot(x, y) <= 16.5, model=data*0, bg=data*0,
+                               audit=dict(file=name, center_sr=np.deg2rad(.1/3600)**2,
+                                          east_arcsec=0., north_arcsec=0.),
+                               start=(0, 0), ps=np.ones((41, 41)), shift=np.zeros(2), coef=coef,
+                               conv=1., time='fixture', flux=np.array([100.]), err=np.array([2.]),
+                               coverage=np.ones(1))
+
+    def test_regions(self):
+        f = self.fixture(0, 3.)
+        p = np.zeros((1, 2))
+        q = crowd._regions(f, p, 1.)
+        self.assertEqual(q['full_n'], f.valid.size)
+        self.assertEqual(q['full_mad'], 10.)
+        self.assertEqual(q['core_n'], f.core.sum())
+        self.assertLess(q['center_0p5_n'], q['center_1_n'])
+        self.assertEqual(q['control_n']+q['center_1_n'], q['core_n'])
+        self.assertEqual(q['wing_n'], 56)
+        f.flux[:] = 99.
+        q = crowd._regions(f, p, 1.)
+        self.assertEqual(q['wing_n'], 0)
+        self.assertIsNone(q['wing_mad'])
+        f.valid[:] = False
+        f.valid[20, 20] = True
+        q = crowd._regions(f, p, 1.)
+        self.assertEqual(q['center_0p5_n'], 1)
+        self.assertIsNone(q['center_0p5_mad'])
+        f.data[20, 20] = np.nan
+        with self.assertRaisesRegex(ValueError, 'non-finite core'):
+            crowd._noise(f)
+
+    def batch(self, scales, diagnostics=False, method='crowdscope'):
+        import roman_phot
+        import phot_official
+        from io import StringIO
+        frames = [self.fixture(i, s) for i, s in enumerate(scales)]
+        paths = [self.out/f.name for f in frames]
+        for path in paths:
+            path.touch()
+        root = self.out/'result'
+        argv = ['phot', '1', '2', '--radius', '1', '--limit', '0', '--method', method, '--out', str(root),
+                '--diagnostics' if diagnostics else '--no-figures']
+        official = pd.DataFrame([dict(file=f.name, band=f.band, official_ra=1., official_dec=2.,
+                                      label=1, psf_flux=100., psf_flux_err=2., psf_flags=0,
+                                      warning_flags=0, image_flags=0, image_flags2=0) for f in frames])
+        log = [dict(file=f.name, status='archive') for f in frames]
+        with (patch.object(sys, 'argv', argv), patch.object(sys, 'stdout', new_callable=StringIO) as output,
+              patch.object(roman_phot, 'select', return_value=list(map(str, paths))),
+              patch.object(crowd.asdf, 'open') as opened, patch.object(crowd, '_prepare', side_effect=frames),
+              patch.object(crowd, '_search', return_value=np.zeros((1, 2))),
+              patch.object(phot_official, 'lookup', return_value={}),
+              patch.object(phot_official, 'collect', return_value=(official, log))):
+            wcs = SimpleNamespace(invert=lambda a, b, **kw: (20+(a-1)*36000, 20+(b-2)*36000))
+            opened.return_value.__enter__.return_value = {'roman': {'meta': {'wcs': wcs}}}
+            if min(scales) > 6:
+                with self.assertRaisesRegex(ValueError, 'No OK'):
+                    roman_phot.main()
+            else:
+                roman_phot.main()
+        return root, json.loads((root/'summary.json').read_text()), output.getvalue()
+
+    def test_mixed(self):
+        root, s, log = self.batch([3., 5., 6., 10., 11.])
+        self.assertIn('!!! WARNING !!! '+s['residuals'][2]['file'], log)
+        self.assertEqual((s['status'], s['ok_measurements']), ('PARTIAL', 3))
+        t = pd.read_csv(root/'photometry.csv')
+        self.assertEqual(t.flag.tolist(), ['OK']*3+['RESIDUAL_POOR', 'RESIDUAL_SEVERE'])
+        self.assertEqual(t.flux_njy.tolist(), [100.]*5)
+        self.assertEqual(t.residual_quality.tolist(), [r['residual_quality'] for r in s['residuals']])
+        frames = pd.read_csv(root/'crowdscope'/'crowd_frames.csv')
+        self.assertEqual(frames.residual_scale.tolist(), t.residual_scale.tolist())
+        for r in s['residuals']:
+            with np.load(root/'crowdscope'/Path(r['file']).with_suffix('.npz'), allow_pickle=False) as z:
+                for k in ('residual_quality', 'residual_scale', 'wing_n', 'core_mad'):
+                    self.assertEqual(z[k].item(), r[k])
+
+    def test_mixed_reference(self):
+        root, s, _ = self.batch([5.1, 7.], diagnostics=True, method='dual')
+        self.assertEqual(len(list((root/'figures').glob('diagnostic_*.pdf'))), 2)
+        self.assertEqual(s['bands'][0]['strict'], 1)
+        self.assertEqual(pd.read_csv(root/'catalog.csv').n_match.item(), 1)
+        self.assertEqual(pd.read_csv(root/'photometry.csv').status.tolist(), ['mutual', 'diagnostic_only'])
+
+    def test_all_diagnostic(self):
+        root, s, log = self.batch([7., 12.], diagnostics=True)
+        self.assertEqual((s['status'], s['sources'], s['figures']), ('FAILED', 0, 'diagnostics_only'))
+        self.assertNotIn('COMPLETE', log)
+        self.assertFalse((root/'catalog.csv').exists())
+        for folder in (root, root/'crowdscope'):
+            self.assertEqual(len(pd.read_csv(folder/'photometry.csv')), 2)
+        self.assertEqual(len(list((root/'crowdscope').glob('*.npz'))), 2)
+        self.assertEqual(len(list((root/'figures').glob('diagnostic_*.pdf'))), 2)
 
 
 class TestQA(unittest.TestCase):

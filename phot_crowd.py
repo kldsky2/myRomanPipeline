@@ -258,6 +258,9 @@ def _noise(f):
     # Keep the rejection statistic on native ERR, independent of soft fit weights.
     residual = (f.data-f.bg-f.model)[f.core]
     z = residual / f.e[f.core] if f.dq_counts['downweighted'] else residual*np.sqrt(f.w[f.core])
+    # Python max(1., nan) would silently turn a numerical failure into GOOD.
+    if not np.isfinite(z).all():
+        raise ValueError(f'{f.name}: non-finite core residual')
     return max(1., 1.4826*np.median(abs(z-np.median(z))))
 
 
@@ -381,10 +384,12 @@ def _unique(points, scores, sep=.105):
     return points[sorted(keep)]
 
 
-def _search(frames, radius, out):
+def _search(frames, radius, out, max_iterations=5):
+    if type(max_iterations) is not int or not 3 <= max_iterations <= 12:
+        raise ValueError('CrowdScope max_iterations must be 3..12')
     p = np.empty((0, 2))
     history = []
-    for iteration in range(1, 6):
+    for iteration in range(1, max_iterations + 1):
         raw = _peaks(frames, radius)
         before = len(p)
         if raw:
@@ -422,13 +427,56 @@ def _search(frames, radius, out):
                                 proposed=proposed, retained=len(p), sigma=f.sigma,
                                 median_bg=np.median(f.bg), rms=np.sqrt(np.mean(
                                     (f.data-f.bg-f.model)[f.core]**2))))
+        if max_iterations != 5:
+            print(f'CrowdScope {iteration}/{max_iterations}: retained {len(p)}, '
+                  f'max noise scale {max(f.sigma for f in frames):.4f}', flush=True)
         if proposed == before == len(p) and iteration >= 3:
             break
     pd.DataFrame(history).to_csv(out/'crowd_iterations.csv', index=False)
     return p
 
 
-NOISE_LIMIT = 5.
+DIAGNOSTIC_ONLY = ('POOR', 'SEVERE')
+
+
+def _quality(scale):
+    if not np.isfinite(scale):
+        return 'INVALID'
+    for limit, label in ((3., 'GOOD'), (5., 'ACCEPTABLE'), (6., 'WARNING'), (10., 'POOR')):
+        if scale <= limit:
+            return label
+    return 'SEVERE'
+
+
+def _regions(f, p, radius):
+    """Native ERR units; no scale floor, soft weights or feedback into the fit."""
+    y, x = np.nonzero(f.valid)
+    z = (f.data-f.bg-f.model)[y, x]/f.e[y, x]
+    if not np.isfinite(z).all():
+        raise ValueError(f'{f.name}: non-finite normalized residual')
+    xy = np.column_stack((x, y))
+    scale = float(np.rad2deg(np.sqrt(f.audit['center_sr']))*3600)
+    distance = np.linalg.norm(xy-_uv(f, np.zeros((1, 2))), axis=1)*scale
+    core = f.core[y, x]
+    # Include fitted margin sources. Nearest distance excludes every bright core.
+    sn_min, inner, outer, minimum = 50., 2., 4.5, 20
+    bright = (f.coverage >= .6) & (f.err > 0) & (f.flux >= sn_min*f.err)
+    near = np.full(len(z), np.inf)
+    if bright.any():
+        near = cKDTree(_uv(f, p[bright])).query(xy, distance_upper_bound=outer+1)[0]
+    masks = dict(full=np.ones(len(z), bool), core=core, center_0p5=distance <= .5,
+                 center_1=distance <= 1., wing=core & (near > inner) & (near <= outer),
+                 control=core & (distance > 1.) & (near > outer))
+    stats = dict(pixel_scale_arcsec=scale, core_radius_arcsec=radius+.65,
+                 bright_sn_min=sn_min, bright_n=int(bright.sum()), wing_inner_pix=inner,
+                 wing_outer_pix=outer, mad_min_n=minimum,
+                 wing_definition='core: inner < nearest fitted bright distance <= outer',
+                 control_definition='core: center > 1 arcsec and outside all bright outer radii')
+    for name, mask in masks.items():
+        v = z[mask]
+        stats[name+'_n'] = int(v.size)
+        stats[name+'_mad'] = float(np.median(abs(v-np.median(v)))) if v.size >= minimum else None
+    return stats
 
 
 def _diagnostic_figure(name, obs, model, valid, sigma, status, residual_only=False, *,
@@ -475,10 +523,12 @@ def _diagnostic_figure(name, obs, model, valid, sigma, status, residual_only=Fal
         panels = panels[3:4]
     fig = Figure(figsize=(6, 5) if residual_only else (16, 4.5))
     fig.subplots_adjust(left=.015, right=.985, bottom=.18, top=.80, wspace=.045)
-    noise = 'unavailable' if sigma is None else f'{sigma:.8g} / limit {NOISE_LIMIT:g}'
+    noise = 'unavailable' if sigma is None else f'{sigma:.8g} ({_quality(sigma)})'
+    if sigma is not None and _quality(sigma) in DIAGNOSTIC_ONLY:
+        noise += ' - diagnostic only'
     note = '' if raw else ' | Raw SCI unavailable (legacy view)'
     fig.suptitle(f'UNOFFICIAL  |  {status}  |  {Path(name).stem}\n'
-                 f'Residual noise scale: {noise} | DQ policy: {dq_policy}{note}', fontsize=9)
+                 f'Core residual scale: {noise} | DQ policy: {dq_policy}{note}', fontsize=9)
     if not residual_only:
         fig.legend(handles=[Patch(color=colors[i], label=labels[i]) for i in np.unique(classes)],
                    loc='lower center', ncol=len(labels), frameon=False, fontsize=9)
@@ -497,8 +547,8 @@ def _diagnostic_figure(name, obs, model, valid, sigma, status, residual_only=Fal
 def _check_residuals(frames, out, options):
     reasons = {}
     for f in frames:
-        if not np.isfinite(f.sigma) or f.sigma > NOISE_LIMIT:
-            reasons[f.name] = f'unacceptable residual noise scale {f.sigma} (limit {NOISE_LIMIT:g})'
+        if not np.isfinite(f.sigma):
+            reasons[f.name] = f'unacceptable residual noise scale {f.sigma}'
         if not np.isfinite(f.model).all():
             reasons[f.name] = (reasons.get(f.name, '') + '; non-finite model').lstrip('; ')
     if not reasons:
@@ -535,7 +585,8 @@ def _check_residuals(frames, out, options):
     raise ValueError(message)
 
 
-def run(paths, ra, dec, radius, out, options=None, *, dq_policy='strict', tables_only=False, dq_counts=None):
+def run(paths, ra, dec, radius, out, options=None, *, dq_policy='strict', tables_only=False,
+        dq_counts=None, max_iterations=5, residuals=None):
     """Fit a common sky list, with independent native-frame amplitudes.
 
     Center in decimal degrees, radius in arcseconds. Input paths must be
@@ -566,7 +617,7 @@ def run(paths, ra, dec, radius, out, options=None, *, dq_policy='strict', tables
         if dq_counts is not None:
             dq_counts.append(dict(file=f.name, **f.dq_counts))
     pd.DataFrame([f.audit for f in frames]).to_csv(out/'crowd_frames.csv', index=False)
-    p = _search(frames, radius, out)
+    p = _search(frames, radius, out, max_iterations=max_iterations)
     sky = center.spherical_offsets_by(p[:, 0]/3600*center.ra.unit, p[:, 1]/3600*center.dec.unit)
     use = center.separation(sky).arcsec <= radius
     if not use.any():
@@ -575,16 +626,30 @@ def run(paths, ra, dec, radius, out, options=None, *, dq_policy='strict', tables
     ids = np.arange(1, use.sum()+1)
     tables = []
     for f in frames:
+        covered = f.coverage >= .6
+        if (not np.isfinite(f.coverage).all() or not np.isfinite(f.flux[covered]).all()
+                or not np.isfinite(f.err[covered]).all() or (f.err[covered] <= 0).any()):
+            raise ValueError(f'{f.name}: unusable photometry or non-finite statistical errors')
+        quality = _quality(f.sigma)
+        excluded = quality in DIAGNOSTIC_ONLY
+        prefix = '!!! WARNING !!! ' if excluded or quality == 'WARNING' else ''
+        print(f'{prefix}{f.name}: residual_scale={f.sigma!s} residual_quality={quality}'
+              + (' (diagnostic only)' if excluded else ''), flush=True)
+        qa = dict(residual_scale=float(f.sigma), residual_quality=quality, **_regions(f, p, radius))
+        f.audit.update(qa)
+        if residuals is not None:
+            residuals.append(dict(file=f.name, band=f.band, **qa))
         obs = np.where(f.valid, f.data-f.bg, np.nan)
         np.savez(out/(Path(f.name).stem+'.npz'), obs=obs, model=f.model, valid=f.valid,
+                 **{k: np.nan if v is None else v for k, v in qa.items()},
                  sci=f.sci, dq=f.dq, dq2=f.dq2, sigma=f.sigma, weight=f.w, **f.dq_counts,
                  x0=f.start[0], y0=f.start[1], background=f.bg, psf=f.ps, core=f.core,
                  coef=f.coef, shift=f.shift, err=f.e, conv=f.conv, start_time=f.time)
         tables.append(pd.DataFrame(dict(source_id=ids, ra=sky.ra.deg[use], dec=sky.dec.deg[use],
                                         file=f.name, band=f.band, flux_njy=f.flux[use], err_njy=f.err[use],
-                                        flag=np.where(f.coverage[use] >= .6, 'OK', 'LOW_COVERAGE'))))
-    result = pd.concat(tables, ignore_index=True)
-    ok = result.flag == 'OK'
-    if not ok.any() or not np.isfinite(result.loc[ok, ['flux_njy', 'err_njy']]).all().all() or not (result.err_njy[ok] > 0).all():
-        raise ValueError('Unusable photometry or non-finite statistical errors')
-    return result
+                                        residual_scale=f.sigma, residual_quality=quality,
+                                        flag=np.where(covered[use], 'RESIDUAL_'+quality if excluded else 'OK',
+                                                      'LOW_COVERAGE'))))
+    pd.DataFrame([f.audit for f in frames]).to_csv(out/'crowd_frames.csv', index=False)
+    # The caller persists even a diagnostic-only table before failing the run.
+    return pd.concat(tables, ignore_index=True)
