@@ -14,39 +14,209 @@ from scipy.stats import chi2
 from phot_named import choose, selection
 from phot_rank import ranked, attach
 
+LABEL = {'official': 'RomanCal', 'l4': 'Archive L4', 'crowdscope': 'CrowdScope',
+         'dual': 'CrowdScope', 'all': 'CrowdScope'}
+FLAGS = ['psf_flags', 'warning_flags', 'image_flags', 'image_flags2']
+
 
 def common(p):
     p.add_argument('--run', type=Path, required=True, help='Photometry cache directory')
-    p.add_argument('--sources', nargs='+', required=True, help='Full catalog ranks or CrowdScope IDs')
+    pick = p.add_mutually_exclusive_group(required=True)
+    pick.add_argument('--sources', nargs='+', help='Full S/R/O ranks or CrowdScope C IDs')
+    pick.add_argument('--top', type=int, metavar='N', help='First N full-field ranks, including flagged sources')
     p.add_argument('--out', type=Path, required=True, help='New directory outside the cache')
     p.add_argument('--reference', help='Select one reference branch (required for multi-branch runs)')
 
 
+def _read(path):
+    return pd.read_csv(path, low_memory=False, float_precision='round_trip')
+
+
+def _select(cat, ids):
+    if cat.rank_id.str.startswith('S').all():
+        return choose(cat, selection(ids, None))
+    requested = dict.fromkeys((key.upper() for key in ids), '')
+    if not requested or len(requested) != len(ids):
+        raise ValueError('Empty or duplicate rank selection')
+    return choose(cat, requested)
+
+
+def _clean(t):
+    if not set(FLAGS) <= set(t):
+        return pd.Series(False, index=t.index)
+    return t[FLAGS].eq(0).fillna(False).all(axis=1)
+
+
+def _rank_tables(cat, t, method):
+    prefix = {'official':'R', 'l4':'O'}.get(method, 'S')
+    if (cat.empty or not {'rank','distance_arcsec'} <= set(cat) or 'rank' not in t or
+            not cat['rank'].astype(str).str.fullmatch(prefix + r'[0-9]{4,}', na=False).all()):
+        raise ValueError('Missing or incompatible unified ranks')
+    cat = cat.sort_values('rank', key=lambda s: s.str[1:].astype(int)).reset_index(drop=True)
+    counts = t['rank'].value_counts()
+    if (not cat['rank'].is_unique or (cat['rank'].str[1:].astype(int) < 1).any() or
+            t['rank'].isna().any() or set(counts.index) != set(cat['rank']) or
+            not np.isfinite(cat.distance_arcsec).all() or (cat.distance_arcsec < 0).any() or
+            not cat.distance_arcsec.is_monotonic_increasing or
+            ('rows' in cat and not cat['rank'].map(counts).eq(cat.rows).all())):
+        raise ValueError('Inconsistent unified ranks or membership counts')
+    for df in (cat, t):
+        if 'rank_id' in df and not df.rank_id.eq(df['rank']).all():
+            raise ValueError('Conflicting stored rank IDs')
+        df['rank_id'] = df['rank']
+    if prefix == 'S':
+        if ('source_id' not in cat or 'source_id' not in t or not cat.source_id.is_unique or
+                not cat.source_id.astype(str).str.fullmatch(r'C[0-9]{6,}', na=False).all() or
+                not t.source_id.eq(t['rank'].map(cat.set_index('rank').source_id)).all()):
+            raise ValueError('Inconsistent CrowdScope rank mapping')
+        cat['display'] = cat.rank_id + ' / ' + cat.source_id
+    else:
+        cat['source_id'] = cat['display'] = cat.rank_id
+        t['source_id'] = t.rank_id
+        uncertain = cat.get('ambiguous', pd.Series(True, index=cat.index)).ne(False).fillna(True)
+        if 'ambiguous' in t:
+            uncertain |= cat.rank_id.isin(t.loc[t.ambiguous.ne(False).fillna(True), 'rank_id'])
+        cat['ambiguous'] = uncertain
+        t['ambiguous'] = t.rank_id.map(cat.set_index('rank_id').ambiguous)
+    return cat, t
+
+
+def _check_entries(raw, t, official):
+    # The run fingerprint covers the source tables, not the unified export.
+    if official:
+        raw = raw.rename(columns={'official_ra':'ra', 'official_dec':'dec'})
+    keys = ['file', 'label' if official else 'source_id']
+    if not set(keys) <= set(raw):
+        keys = ['file','ra','dec']
+    cols = ['band','ra','dec','start_time','flux_njy','err_njy','flag','psf_flux','psf_flux_err',*FLAGS]
+    if not official and 'rank_id' in raw and 'rank' in t:
+        raw = raw.assign(rank=raw.rank_id)
+        cols.append('rank')
+    cols = [c for c in cols if c in raw and c not in keys]
+    if not set(keys + cols) <= set(t) or not set(keys) <= set(raw):
+        raise ValueError('Unified entries missing source columns')
+    left, right = [df.set_index(keys)[cols].sort_index() for df in (raw, t)]
+    if not left.index.is_unique or not left.equals(right):
+        raise ValueError('Unified entries disagree with photometry')
+
+
+def _official_flux(t, summary, coadd):
+    # Single-exposure phot_official checks both PSF units at ingestion.
+    unit = summary.get('flux_unit')
+    if unit not in (None, 'nJy'):
+        raise ValueError('Unverified flux units; require nJy')
+    for col in ('flux_unit','psf_flux_unit','psf_flux_err_unit'):
+        if col in t and not t[col].eq('nJy').all():
+            raise ValueError('Unverified PSF flux units; require nJy')
+    if {'flux_njy','err_njy'} <= set(t):
+        return
+    if not {'psf_flux','psf_flux_err'} <= set(t):
+        raise ValueError('No measured flux and error in verified nJy; position-only coadd catalogs cannot supply an SED')
+    if coadd and unit is None and 'flux_unit' not in t and not {'psf_flux_unit','psf_flux_err_unit'} <= set(t):
+        raise ValueError('Unverified PSF flux units; require nJy')
+    t['flux_njy'], t['err_njy'] = t.psf_flux, t.psf_flux_err
+
+
 def cache(o):
-    if (o.run/'summary.json').exists():
+    meta = o.run/'summary.json'
+    summary = json.loads(meta.read_text()) if meta.exists() else {}
+    if meta.exists() and summary.get('status') not in ('COMPLETE','PARTIAL'):
+        raise ValueError('Incomplete phot run')
+    o.input_status = summary.get('status', 'unknown')
+    folder = o.run/'figures'/'unified'
+    ranks, entries = folder/'Rank.csv', folder/'entries.csv'
+    info = summary.get('unified') or {}
+    o.method = summary.get('method', info.get('primary','crowdscope'))
+    if o.method not in LABEL or info.get('primary', o.method) != o.method:
+        raise ValueError('Inconsistent photometry method')
+    official = o.method in ('official','l4')
+    replay = summary.get('replayed')
+    o.time_root = o.run
+    o.fingerprint_verified = False
+    if replay and Path(replay).is_absolute() and (Path(replay)/'photometry.csv').is_file() and summary.get('science_hash'):
+        o.time_root = Path(replay)
+    if summary.get('science_hash') and (not replay or o.time_root != o.run):
         from phot_report import fingerprint
-        summary=json.loads((o.run/'summary.json').read_text())
-        if summary.get('status') not in ('COMPLETE','PARTIAL'):raise ValueError('Incomplete phot run')
-        if summary.get('science_hash') and summary['science_hash']!=fingerprint(o.run):raise ValueError('Changed photometry cache')
-        o.input_status=summary['status']
-    cat = ranked(pd.read_csv(o.run / 'catalog.csv',float_precision='round_trip'))
-    targets = choose(cat, selection(o.sources, None))
-    t = pd.read_csv(o.run / 'photometry.csv', low_memory=False).dropna(subset=['source_id'])
+        if fingerprint(o.time_root) != summary['science_hash']:
+            raise ValueError('Changed photometry cache')
+        o.fingerprint_verified = True
+    unified = ranks.exists() or entries.exists()
+    if unified and (not ranks.is_file() or not entries.is_file() or info.get('status') == 'FAILED'):
+        raise ValueError('Incomplete unified rank/entries pair')
+    path = o.time_root/'photometry.csv'
+    if not path.exists() and official and not replay:
+        path = o.run/'catalog.csv'
+    if replay and not unified:
+        raise ValueError('Missing unified replay tables')
+    t = _read(entries if unified else path)
+    if t.empty or not {'file','band'} <= set(t) or t[['file','band']].isna().any().any():
+        raise ValueError('Empty photometry or missing file/band')
+    o.coadd = (str(summary.get('level')).upper() in ('3','L3') or
+               t.file.astype(str).str.endswith('_coadd.asdf').any() or
+               str(info.get('background','')).startswith('L3 '))
+    if o.coadd and getattr(o, 'timing', False):
+        raise ValueError('Timing requires individual exposures, not coadds')
+    if o.coadd and o.method != 'l4':
+        raise ValueError('Expected L4 catalog for coadd SED')
+    if getattr(o, 'l4', None) is not None:
+        if not o.coadd:
+            raise ValueError('--l4 is only for a coadd SED')
+        from phot_series import coadd_flux
+        t = coadd_flux(t, o.l4)
+    if official:
+        _official_flux(t, summary, o.coadd)
+        if 'label' in t and (t.label.isna().any() or t.duplicated(['file','label']).any()):
+            raise ValueError('Duplicate or missing catalog detection')
+    if unified:
+        cat = _read(ranks)
+        if info.get('groups', len(cat)) != len(cat) or info.get('rows', len(t)) != len(t):
+            raise ValueError('Unified summary counts disagree')
+        if path.is_file():
+            _check_entries(_read(path), t, official)
+        cat, t = _rank_tables(cat, t, o.method)
+    elif official:
+        from astropy.coordinates import SkyCoord
+        from phot_unified import group
+        match = summary.get('match_arcsec', summary.get('match'))
+        if (not {'ra','dec'} <= set(summary) or match is None or
+                not np.isfinite([summary['ra'],summary['dec'],match]).all() or match <= 0):
+            raise ValueError('Need original ra, dec and match_arcsec to recover ranks')
+        center = SkyCoord(summary['ra'], summary['dec'], unit='deg')
+        cat, t = _rank_tables(*group(t, center, match, o.method), o.method)
+    else:
+        cat = ranked(_read(o.run/'catalog.csv'))
+        t = t.dropna(subset=['source_id'])
+    top = getattr(o, 'top', None)
+    if top is not None and (top <= 0 or getattr(o, 'sources', None)):
+        raise ValueError('Use positive --top N or --sources, not both')
+    targets = _select(cat, cat.rank_id.head(top).tolist() if top else o.sources)
     if 'reference' not in t:
         t['reference'] = 'none'
     branches = t.reference.dropna().unique()
-    if o.reference is None and len(branches) == 1:
+    if getattr(o, 'reference', None) is None and len(branches) == 1:
         o.reference = branches[0]
-    if o.reference not in branches:
+    if getattr(o, 'reference', None) not in branches:
         raise ValueError('Select --reference from ' + str(list(branches)))
+    if 'rank_id' in t and not t.rank_id.eq(t.source_id.map(cat.set_index('source_id').rank_id)).all():
+        raise ValueError('Stored exposure ranks disagree with catalog')
     t = attach(t[t.reference == o.reference], cat).reset_index(drop=True)
-    if t[['file','band']].isna().any().any() or t.duplicated(['source_id','file']).any():
-        raise ValueError('Missing file/band or duplicate exposure for a source')
+    if t.duplicated(['source_id','file']).any():
+        raise ValueError('Duplicate exposure for a source')
     if t.groupby('file').band.nunique().max() > 1:
         raise ValueError('Inconsistent band for exposure')
     if not set(targets.source_id) <= set(t.source_id):
         raise ValueError('Selected source missing from photometry')
-    t['usable'] = valid(t) & t.flag.eq('OK')
+    for col in ('flux_njy','err_njy'):
+        t[col] = pd.to_numeric(t[col], errors='coerce').astype(float)
+    if o.coadd and not valid(t).any():
+        raise ValueError('Coadd has no measured nJy flux with positive error')
+    if o.coadd:
+        o.method = 'l4_coadd'
+    if official:
+        t['usable'] = valid(t) & _clean(t) & t.ambiguous.eq(False)
+        t['flag'] = np.select([t.ambiguous, ~_clean(t), ~valid(t)], ['AMBIGUOUS','FLAGS','INVALID'], default='OK')
+    else:
+        t['usable'] = valid(t) & t.flag.eq('OK')
     return t, targets, cat
 
 
@@ -56,7 +226,7 @@ def valid(t):
 
 def output(o):
     dest = o.out.resolve()
-    if dest.is_relative_to(o.run.resolve()):
+    if dest.is_relative_to(o.run.resolve()) or dest.is_relative_to(getattr(o, 'time_root', o.run).resolve()):
         raise ValueError('Keep output outside the read-only cache')
     dest.mkdir(parents=True, exist_ok=False)
     args = {**vars(o), 'run': o.run.resolve(), 'cwd': Path.cwd()}
@@ -70,12 +240,17 @@ def constant(f, e):
     return mean, 1 / np.sqrt(w.sum()), np.sum(((np.asarray(f)-mean)/e)**2)
 
 
-def timestamps(t, root):
+def timestamps(t, root, method='crowdscope'):
     times = {}
+    availability = root/method/'availability.csv'
+    if method in ('official','l4') and availability.is_file():
+        log = _read(availability)
+        if {'file','start_time'} <= set(log):
+            t = pd.concat([t, log.loc[log.file.isin(t.file), ['file','start_time']]], ignore_index=True)
     for name, g in t.groupby('file'):
         zfile = root / 'crowdscope' / (Path(name).stem + '.npz')
         raw, origin = '', 'missing'
-        if zfile.is_file():
+        if method not in ('official','l4') and zfile.is_file():
             with np.load(zfile, allow_pickle=False) as z:
                 if 'start_time' in z:
                     raw = z['start_time'].item()
@@ -83,13 +258,13 @@ def timestamps(t, root):
                         raw = raw.decode()
                     origin = 'npz'
         if not raw and 'start_time' in g:
-            vals = g.start_time.dropna().unique()
+            vals = g.start_time.dropna().astype(str).str.strip().str.strip('"').unique()
             if len(vals) > 1:
                 raise ValueError('Conflicting timestamps: ' + name)
             if len(vals):
                 raw, origin = vals[0], 'photometry'
         try:
-            mjd = Time(str(raw), scale='utc').mjd
+            mjd = Time(str(raw), scale='utc').mjd if raw else np.nan
         except ValueError:
             mjd = np.nan
             if raw:
@@ -116,29 +291,37 @@ def differential(field, target):
         v['factor'] = v.file.map(factor)
         v['factor_err'] = v.file.map(sigma)
         v['err_njy'] = np.hypot(v.err_njy/v.factor, v.flux_njy*v.factor_err/v.factor**2)
-        v['flux_njy'] /= v.factor
+        v['flux_njy'] = v.flux_njy / v.factor
+        v['usable'] &= valid(v)
         v['series'] = 'relative'
         rows.append(v)
     return rows
 
 
 def curves(t, targets, cat, o):
-    times = timestamps(t, o.run)
-    t = t.drop(columns=['start_time'], errors='ignore').join(times, on='file')
+    if o.coadd:
+        raise ValueError('Timing requires individual exposures, not coadds')
+    times = timestamps(t, o.time_root, o.method)
+    t = t.drop(columns=times.columns, errors='ignore').join(times, on='file')
     data = t[t.source_id.isin(targets.source_id)].copy()
-    data['series'] = 'CrowdScope'
+    data['series'] = LABEL[o.method]
     parts = [data]
-    if {'psf_flux','psf_flux_err','status','ambiguous'} <= set(data):
+    from phot_series import paired_l4
+    ref = paired_l4(t, o)
+    if ref is not None and len(ref):
+        parts.append(ref.loc[ref.source_id.isin(targets.source_id)].merge(
+            times.reset_index(names='file'), on='file', how='left', validate='m:1'))
+    if o.method not in ('official','l4') and {'psf_flux','psf_flux_err','status','ambiguous'} <= set(data):
         r = data[data.status.eq('mutual')].copy()
-        r['flux_njy'], r['err_njy'] = r.psf_flux, r.psf_flux_err
+        r['flux_njy'] = pd.to_numeric(r.psf_flux, errors='coerce')
+        r['err_njy'] = pd.to_numeric(r.psf_flux_err, errors='coerce')
+        # Atlas excludes this auxiliary series; reference/origin retain the branch.
         r['series'] = 'reference'
-        r['usable'] = valid(r) & r.ambiguous.eq(False)
-        for key in ['psf_flags','image_flags','image_flags2','warning_flags']:
-            r['usable'] &= r[key].eq(0) if key in r else False
+        r['usable'] = valid(r) & r.ambiguous.eq(False) & _clean(r)
         if len(r):
             parts.append(r)
     if o.comparisons:
-        ids = choose(cat, selection(o.comparisons, None)).source_id
+        ids = _select(cat, o.comparisons).source_id
         t = t[t.source_id.isin(ids)]
     if o.csv:
         extra = pd.read_csv(o.csv)
@@ -271,8 +454,13 @@ def main(argv=None):
     if any(x is not None and (not np.isfinite(x) or x <= 0) for x in [o.min_period,o.max_period,o.fold_period]) or (
             o.min_period and o.max_period and o.min_period >= o.max_period):
         p.error('Require positive, increasing period bounds')
-    a = curves(*cache(o), o)
-    report(a, output(o), o)
+    o.timing = True
+    t, targets, cat = cache(o)
+    a = curves(t, targets, cat, o)
+    dest = output(o)
+    report(a, dest, o)
+    from phot_series import timing_atlas
+    timing_atlas(a, targets, o, dest)
     print(f'{len(a)} series rows -> {o.out.resolve()}')
 
 

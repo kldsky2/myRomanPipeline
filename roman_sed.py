@@ -9,6 +9,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 from matplotlib.figure import Figure
 
 from roman_timing import cache, common, constant, output
+from phot_series import sed_atlas, label
 
 
 def ab(f, e):
@@ -128,7 +129,7 @@ def fit_grid(measured, grid):
     return fits
 
 
-def diagrams(summary, targets, bands, pdf, dest):
+def diagrams(summary, targets, bands, pdf, dest, method='CrowdScope'):
     x, y, z = bands
     m = summary.pivot(index='source_id', columns='band', values='ab0')
     e = summary.pivot(index='source_id', columns='band', values='ab_err')
@@ -138,7 +139,8 @@ def diagrams(summary, targets, bands, pdf, dest):
     selected = d.index.isin(targets.source_id)
     d.assign(selected=selected, x=x, y=y, z=z).to_csv(dest/'colors.csv')
     fig = Figure(figsize=(10,5), layout='constrained')
-    fig.suptitle('CrowdScope | extinction-corrected AB | positive means only')
+    frame = 'extinction-corrected' if summary.A_mag.fillna(0).ne(0).any() else 'observed'
+    fig.suptitle(f'{method} | {frame} AB | positive means only')
     for ax, ordinate, label, err in zip(fig.subplots(1,2), ['mag_y','color_yz'], [y,f'{y} - {z}'], ['err_y','err_yz']):
         ax.scatter(d.color_xy,d[ordinate],s=10,c='0.6')
         for sid, row in d[selected].dropna(subset=['color_xy',ordinate]).iterrows():
@@ -191,6 +193,7 @@ def distance_profiles(o, bands, selected, dest):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     common(p)
+    p.add_argument('--l4',type=Path,help='Local Parquet root for a positions-only L3 coadd rank export. SED only.')
     p.add_argument('--colors', nargs=3, metavar=('X','Y','Z'), help='X-Y versus Y and Y-Z')
     p.add_argument('--passband', action='append', default=[], metavar='BAND=CSV')
     p.add_argument('--spectrum', action='append', default=[], metavar='MODEL=CSV')
@@ -213,18 +216,39 @@ def main(argv=None):
         p.error('Choose three distinct bands from ' + str(bands))
     extinction, grid = synthetic(o, bands)
     summary = summarize(t, extinction)
-    selected = summary[summary.source_id.isin(targets.source_id)]
+    # Complete source x band table, including missing bands with n=0 and no invented flux.
+    keys = pd.MultiIndex.from_product([targets.source_id.tolist(), bands], names=['source_id','band'])
+    selected = summary.set_index(['source_id','band']).reindex(keys).reset_index()
+    selected['rank_id'] = selected.source_id.map(dict(zip(targets.source_id, targets.rank_id)))
+    for column in ('n','total'):
+        selected[column] = selected[column].fillna(0).astype(int)
+    selected['method'] = label(o)
+    selected['A_mag'] = selected.band.map(extinction)
+    selected['status'] = np.select([selected.total==0, selected.n==0, selected.n==1],
+                                   ['missing','excluded','single'], default='multiple')
     dest = output(o)
     if o.distance_grid:distance_profiles(o,bands,selected,dest)
     selected.to_csv(dest/'sed.csv', index=False)
+    wide = selected.pivot(index=['rank_id','source_id'],columns='band',values=['flux_njy','err_njy','n'])
+    wide.columns = [f'{band}_{metric}' for metric,band in wide.columns]
+    wide.to_csv(dest/'sed_wide.csv')
+    targets.to_csv(dest/'targets.csv', index=False)
+    from phot_series import paired_l4
+    ref = paired_l4(t,o)
+    overlay = None
+    if ref is not None and len(ref):
+        overlay = summarize(ref, extinction)
+        overlay = overlay.loc[overlay.source_id.isin(targets.source_id)]
+        overlay.to_csv(dest/'l4_matched_sed.csv',index=False)
+    sed_atlas(selected, targets, bands, o, dest,overlay)
     t[t.source_id.isin(targets.source_id)].to_csv(dest/'exposures.csv', index=False)
     if not grid.empty:
         grid.to_csv(dest/'synthetic.csv', index=False)
     all_fits = []
     with PdfPages(dest/'sed.pdf') as pdf:
         if len(colors) == 3:
-            diagrams(summary, targets, colors, pdf, dest)
-        for sid, g in selected.groupby('source_id'):
+            diagrams(summary, targets, colors, pdf, dest, label(o))
+        for sid, g in selected.groupby('source_id', sort=False):
             fig = Figure(figsize=(9,5), layout='constrained')
             ax, residual = fig.subplots(2,1,sharex=True,gridspec_kw={'height_ratios':[3,1]})
             residual.axhline(0,color='.6',lw=.8)
@@ -233,7 +257,7 @@ def main(argv=None):
                    ylabel='Flux density (nJy)', xticks=range(len(bands)), xticklabels=bands)
             index = {b:i for i,b in enumerate(bands)}
             ax.axhline(0, color='0.6', lw=1)
-            ax.errorbar(g.band.map(index),g.flux_njy,yerr=g.err_njy,fmt='ko',label='CrowdScope')
+            ax.errorbar(g.band.map(index),g.flux_njy,yerr=g.err_njy,fmt='ko',label=label(o))
             if not grid.empty:
                 fits = fit_grid(g,grid)
                 if not fits.empty:

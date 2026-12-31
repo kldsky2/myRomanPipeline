@@ -19,6 +19,143 @@ import phot_crowd as crowd
 import phot_qa as qa
 
 
+class UnifiedAtlas(unittest.TestCase):
+    def test_complete_link(self):
+        from phot_unified import group, SkyCoord
+        df=pd.DataFrame(dict(ra=np.array([0,.08,.15,.04])/3600,dec=np.zeros(4),file=['a','b','c','a']))
+        ranks,rows=group(df,SkyCoord(0,0,unit='deg'),.10,'l4')
+        self.assertEqual(len(rows),4)
+        self.assertTrue(ranks.ambiguous.any())
+        self.assertFalse(rows.duplicated(['file','rank']).any())
+        for _,g in rows.groupby('rank'):
+            self.assertLessEqual((g.ra.max()-g.ra.min())*3600,.10)
+
+    def test_roman_reference_graphics(self):
+        from phot_unified import render
+        with tempfile.TemporaryDirectory() as work:
+            out=Path(work)
+            o=SimpleNamespace(method='official',ra=10.,dec=20.,match=.1,radius=3.,tolerance=.2,limit=2)
+            df=pd.DataFrame([dict(file='input',band='F213',official_ra=10.,official_dec=20.,label=1,
+                    psf_flux=100.,psf_flux_err=2.,psf_flags=0,warning_flags=0,image_flags=0,image_flags2=0)])
+            ref=df.assign(psf_flux=50.)
+            log=[dict(file='input',band='F213',status='archive')]
+            stats=render(out,o,[],df,ref,log,preloaded=({'F213':np.eye(71)},np.linspace(-1,1,71),[],[]))
+            d=out/'figures/unified'
+            self.assertEqual(stats['strict_pairs'],1)
+            self.assertEqual(pd.read_csv(d/'pairs.csv').ratio.item(),2.)
+            for stem in ['Compare_8','Ranked_8','Overview']:
+                self.assertTrue((d/(stem+'.pdf')).read_bytes().startswith(b'%PDF'))
+                self.assertTrue((d/(stem+'.png')).stat().st_size>0)
+
+
+class SingleMethodCLI(unittest.TestCase):
+    def setUp(self):
+        import asdf
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from unittest.mock import Mock
+        import phot_official as ref
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.l2, self.l4 = self.root/'L2', self.root/'L4'
+        self.l2.mkdir(); self.l4.mkdir()
+        self.image = self.l2/('r'+'1'*19+'_0001_wfi01_f158_cal.asdf')
+        self.cat = self.l4/self.image.name.replace('_cal.asdf','_cat.parquet')
+        meta = dict(instrument=dict(detector='WFI01',optical_element='F158'),exposure=dict(start_time='t'))
+        asdf.AsdfFile({'roman':{'meta':meta}}).write_to(self.image)
+        self.rows = pd.DataFrame([[1,10.,-20.,42.,1.,0,0,0,0]],columns=ref.COLUMNS)
+        table = pa.Table.from_pandas(self.rows,preserve_index=False)
+        pq.write_table(table.replace_schema_metadata({
+            'roman.meta.image.filename':self.image.name.replace('_cal.', '_uncal.'),
+            'roman.meta.instrument.detector':'WFI01','roman.meta.instrument.optical_element':'F158',
+            'roman.meta.exposure.start_time':'t',
+            'table_meta_yaml':'name: psf_flux, unit: nJy; name: psf_flux_err, unit: nJy'}),self.cat)
+        self.plugin = Mock()
+        self.plugin.render.return_value = {'status':'ok'}
+        self.enterContext(patch.dict(sys.modules,phot_unified=self.plugin))
+        self.enterContext(patch.object(ref.coord,'search',side_effect=AssertionError('network')))
+        self.enterContext(patch.object(ref.coord,'covers',return_value=True))
+        self.fetch = self.enterContext(patch.object(ref,'fetch',side_effect=AssertionError('download')))
+        self.rerun = self.enterContext(patch.object(ref,'rerun',return_value=self.rows))
+        self.fit = self.enterContext(patch.object(crowd,'run',return_value=pd.DataFrame([dict(
+            file=self.image.name,band='F158',source_id=1,ra=10.,dec=-20.,flux_njy=40.,err_njy=2.,
+            flag='OK',residual_quality='GOOD')])))
+        self.enterContext(patch('phot_report.report'))
+        self.out = self.root/'out'
+
+    def invoke(self, *args):
+        import roman_phot
+        with patch.object(sys,'argv',['phot','10','-20','--out',str(self.out),*map(str,args)]):
+            roman_phot.main()
+        self.fetch.assert_not_called()
+        if (self.out/'summary.json').exists():return json.loads((self.out/'summary.json').read_text())
+
+    def test_official_sibling(self):
+        s = self.invoke('--mode','official','--local',self.l2)
+        self.assertEqual(s['unified'],{'status':'ok'})
+        self.fit.assert_not_called(); self.rerun.assert_called_once()
+        _,_,paths,primary,reference,log = self.plugin.render.call_args.args
+        self.assertEqual(paths,[str(self.image)])
+        self.assertEqual((primary.origin.item(),reference.origin.item()),('rerun','archive'))
+        self.assertEqual(log[0]['catalog_path'],str(self.cat))
+        self.assertNotIn('distance_arcsec',primary)
+        self.assertEqual(pd.read_csv(self.out/'catalog.csv').origin.tolist(),['rerun'])
+
+    def test_crowd_explicit(self):
+        self.invoke('--method','crowdscope','--local',self.l2,'--l4',self.l4)
+        self.fit.assert_called_once(); self.rerun.assert_not_called()
+        primary,reference,log = self.plugin.render.call_args.args[3:]
+        self.assertEqual(primary.source_id.item(),'C000001')
+        self.assertEqual(reference.psf_flux.item(),42.)
+        self.assertEqual(log[0]['status'],'archive')
+        self.assertNotIn('psf_flux',pd.read_csv(self.out/'photometry.csv'))
+
+    def test_missing_and_disabled(self):
+        args = ('--method','official','--local',self.l2)
+        s = self.invoke(*args,'--l4',self.root/'absent')
+        self.assertEqual(s['status'],'COMPLETE')
+        self.assertIsNone(self.plugin.render.call_args.args[4])
+        self.assertEqual(self.plugin.render.call_args.args[5][0]['status'],'unavailable')
+        self.out = self.root/'disabled'
+        s = self.invoke(*args,'--no-l4-compare','--no-figures')
+        self.assertNotIn('l4',s['branches'])
+        self.plugin.render.assert_called_once()
+
+    def test_primary_failure(self):
+        self.fit.side_effect = RuntimeError('fixture')
+        with self.assertRaisesRegex(RuntimeError,'fixture'):
+            self.invoke('--method','crowdscope','--local',self.l2,'--no-figures')
+        self.assertEqual(pd.read_csv(self.out/'l4/catalog.csv').origin.item(),'archive')
+        self.plugin.render.assert_not_called()
+
+    def test_l4_images(self):
+        for name,args,expected in [('auto',[],[str(self.image)]),('explicit',['--local',self.image],[str(self.image)]),
+                                   ('missing',['--local',self.root/'missing'],[])]:
+            self.out = self.root/name
+            if not expected:self.plugin.render.side_effect = RuntimeError('plot')
+            s = self.invoke('--method','l4','--l4',self.l4,*args)
+            self.assertEqual(s['status'],'COMPLETE')
+            self.assertEqual(s['unified']['status'],'ok' if expected else 'FAILED')
+            self.assertEqual(self.plugin.render.call_args.args[2],expected)
+            self.assertEqual(pd.read_csv(self.out/'catalog.csv').psf_flux.item(),42.)
+        self.rerun.assert_not_called(); self.fit.assert_not_called()
+
+    def test_coadd_and_legacy_options(self):
+        from io import StringIO
+        import roman_phot
+        args = ('--method','l4','--l3',self.root,'--l4',self.l4)
+        with patch.object(sys,'stderr',StringIO()):
+            for invalid in [(*args,'--plan'),(*args,'--local',self.l2),('--l3',self.root),
+                            ('--method','all','--no-l4-compare'),('--method','official','--official','auto')]:
+                with self.assertRaises(SystemExit):self.invoke(*invalid)
+        for options,method in [(['--official','archive'],'dual'),(['--mode','all'],'all')]:
+            with patch.object(sys,'argv',['phot','10','-20',*options,'--l4',str(self.l4)]):
+                self.assertEqual(roman_phot.arguments().method,method)
+        self.invoke(*args)
+        self.plugin.render_coadd.assert_called_once()
+        self.assertEqual(self.plugin.render_coadd.call_args.args[0],self.out)
+        self.assertEqual(list(self.out.iterdir()),[])
+
+
 class SearchRounds(unittest.TestCase):
     def test_iterations(self):
         import roman_phot

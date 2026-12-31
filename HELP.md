@@ -45,6 +45,21 @@ Add `--keep-going` to `--download` to continue a batch after exhausted transient
 
 Transfers require --manifest --download; also add --all only if deliberately transferring every entry. Transient connection failures, short streams and HTTP 408/429/5xx receive up to three retries (1, 2, 4 seconds). Check the reported failure stage before retrying manually. Repeat the identical command to resume verified partial files or skip verified completed files. Keep the associated checkpoint files; unverified existing files are protected. Use the same --out root (default ./data) for previews and transfers. Products are grouped under L<level>/<filter>/ or MULTI. Use --local ./data/L2 and --l4 ./data/L4 for photometry. No implicit transfer via archive plans; other stages can still fetch remote inputs.
 
+## Ranked SEDs and light curves
+
+Use a completed photometry run. These commands do not redetect sources. Each output must be a new directory outside the cache.
+
+```bash
+python "$R" sed --run ./photometry --top 10 --out ./SED10
+python "$R" timing --run ./photometry --top 10 --out ./LC10
+python "$R" sed --run ./official --sources R0001 R0003 --out ./selected_SED
+python "$R" sed --run ./coadd --l4 ./data/L4 --top 10 --out ./coadd_SED
+```
+
+`--top` selects the nearest ranked positions, not the brightest. Alternatively give `--sources` in display order. R = RomanCal rerun, O = archive L4, S/C = CrowdScope. IDs are local to the run, not cross-catalog identities. Older exposure runs recover ranks from the recorded position and match radius; unified runs reuse the rank and membership tables. `--reference` selects a branch of a multi-reference fit. L3 ranks with only positions need the matching local L4 PSF flux and uncertainty in nJy; they are not independent-exposure timing inputs.
+
+`SED_ranked.pdf` (six per page) and `Lightcurve_ranked.pdf` (one position per page) have PNG previews. Plots use microJy; CSV flux columns use nJy. Observed SED uses signed inverse-variance means, with formal errors, no simultaneous-coverage assumption. Missing/flagged measurements are not upper limits. Inspect `targets.csv`, `sed_wide.csv`, `exposures.csv`, `curves.csv`, `lightcurve_index.csv`; ambiguous official groups are not merged into usable measurements. The ranked light curves use exposure starts and a separate time origin per filter. Inspect the companion `timing.pdf` for auxiliary series. With archived strict pairs in figures/unified, the blue L4 overlay uses only those same-exposure matches; its sample may differ from the primary mean. A non-detection in a detection-selected catalog is not a zero-flux sample.
+
 ## Distance ranking
 
 S0001 is the nearest CrowdScope candidate to the original ICRS center. Equal separations use the C ID as tie-breaker. Both identifiers are local to this fit. Source ranks are assigned before selection; rank in index.csv is the page order, rank_id is the global S ID. Unpaired official rows have no CrowdScope rank. Redraw writes rank_map.csv without modifying the original tables.
@@ -94,9 +109,17 @@ Inspect `crowdscope/crowd_frames.csv`: `center_0p5`, `center_1`, `wing`, `contro
 
 Run `python ~/myRomanPipeline/roman.py phot RA DEC --method METHOD --radius 3 --out NEW_DIR`.
 
-- `l4`: exposure Parquet catalogs only. Use `--l4 DIR` for local catalogs. No L2 images, fits or image stamps.
+- `l4`: read exposure Parquet catalogs, no fitting. Supply `--l4 DIR` and optionally `--local L2` for backgrounds (otherwise look for sibling L2). For a separate coadd catalog use `--method l4 --l3 data/L3 --l4 data/L4`. Only coadds with finite, positive-weight center pixels are displayed. Never pair a coadd catalog to a single exposure.
 - `official`: run RomanCal SourceCatalogStep on L2, without CrowdScope. Requires RomanCal and CRDS.
-- `crowdscope`: independent native-frame fit only. No L4 or official rerun.
+- `crowdscope`: blind native-frame fit without RomanCal reruns. L4 is not a prior.
+
+`official` and `crowdscope` also read local same-exposure L4 by default (`--l4 DIR` or sibling L4). Missing references never trigger a network transfer or fallback fit for comparison. See `l4/availability.csv`. Use `--no-l4-compare` to opt out. Normal plots for all three single methods share `figures/unified/Ranked_8.pdf`, `Rank.csv`, `entries.csv` and `Overview.pdf`. If a reference is available, `Compare_8.pdf` pairs rows at the same sky center; `L4/Ranked_8.pdf` independently ranks the reference; `pairs.csv` records mutual, ambiguous, unmatched and missing-reference rows. See `summary.json` → `unified`; a missing background or `--limit 0` prevents stamps. Keep original method-specific figures separate.
+
+Common display: 1.32 arcsec, north up, east left, same raw scene on both rows, not deblended. Mean of locally resampled valid L2 in MJy/sr (strict display mask), or weight-averaged L3. RGB uses F213/F158/F106 when available. Rows count entries, not independent detections. R/O IDs group rerun/archive positions by complete linkage within `--match` (default 0.10 arcsec), no two entries per file. S IDs rank joint CrowdScope positions. IDs are run-local. Only unambiguous same-exposure pairs passing both flag and S/N checks enter the flux ratio panel. A missing match is not an upper limit. CrowdScope fluxes are finite-template estimates.
+
+To render existing finished single-method tables without rerunning photometry:
+`python roman.py phot RA DEC --method crowdscope --rank-from OLD --local data/L2 --l4 data/L4 --radius 3 --out NEW`. Match the original method, coordinates and search radius. The prior fingerprint is checked. This also works with `official` and exposure `l4`.
+
 - `all`: separate L4, RomanCal rerun and CrowdScope branches. Inspect summary.json and branch availability before interpreting comparisons. photometry.csv has separate reference blocks; do not count repeated CrowdScope rows twice. catalog.csv classes refer to L4; rerun_class refers to reruns. Direct L4 vs rerun matches are in comparison/l4_vs_rerun.csv.
 - `dual` (legacy default): CrowdScope vs one reference per exposure, controlled by --official as below.
 

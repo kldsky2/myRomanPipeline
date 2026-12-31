@@ -1,4 +1,4 @@
-"""WFI photometry: blind CrowdScope fit followed by an independent L4 comparison."""
+"""WFI photometry: local L4 catalogs, RomanCal reruns and blind CrowdScope fits."""
 import argparse
 import json
 import os
@@ -11,6 +11,8 @@ import roman_coord as coord
 def arguments():
     p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter,epilog="""
 Examples:
+  python roman.py phot 10 -20 --method l4 --l4 ./data/L4 --local ./data/L2
+  python roman.py phot 10 -20 --method l4 --l3 ./data/L3 --l4 ./data/L4 --out ./coadd
   python roman.py phot 267.278701 -27.542513 --radius 30 --out ./photometry
   python roman.py phot 267.278701 -27.542513 --local ./L2 --l4 ./L4 --filters F158 --radius 3 --official archive --out ./small
   python roman.py phot 267.278701 -27.542513 --archive --plan
@@ -26,7 +28,9 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     p.add_argument('--radius',type=float,default=3,help='Search radius in arcsec, (0,30], default 3')
     p.add_argument('--match',type=float,default=.10,help='Mutual match radius in arcsec, default 0.10')
     p.add_argument('--tolerance',type=float,default=.20,help='Review threshold for abs(CrowdScope/L4 - 1), default 0.20')
-    p.add_argument('--local',nargs='+',help='Local L2 files or trees')
+    p.add_argument('--local',nargs='+',help='Local L2 files or trees; with --method l4 --l4, optional plot backgrounds (default: sibling L2)')
+    p.add_argument('--l3',type=Path,metavar='DIR',help='Local coadd mode for --method l4; separate empty output, no --local, --archive or --plan')
+    p.add_argument('--no-l4-compare',action='store_true',help='Disable the default local same-exposure L4 comparison for official/crowdscope (--l4 or sibling L4; no downloads or fallback fits)')
     p.add_argument('--archive',action='store_true',help='Force online product discovery')
     p.add_argument('--l4',type=Path,help='Local tree of exposure *_cat.parquet files')
     p.add_argument('--filters',nargs='+',help='Select WFI bands')
@@ -43,7 +47,7 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
         '(including saturation). Experimental adaptive: also fit WARM alone at 1/4 weight. '
         'All require finite SCI, positive finite ERR, zero DQ2 and strict PSF training.'))
     p.add_argument('--method','--mode',choices=['l4','official','crowdscope','all','dual'],default='dual',
-                   help='l4: Parquet only; official: rerun RomanCal only; crowdscope: blind fit only; all: three separate branches; dual: legacy auto reference')
+                   help='l4: read catalogs; official: rerun RomanCal; crowdscope: blind fit; all: three separate branches; dual: legacy auto reference')
     p.add_argument('--plot-only',action='store_true',help='Rebuild reports under an existing --out, using its method and radius')
     p.add_argument('--diagnostics',action='store_true',help='Also create native exposure and individual fit diagnostics (requires L2). Core residual scale: <=3 GOOD, <=5 ACCEPTABLE, <=6 WARNING; <=10 POOR and >10 SEVERE are diagnostic only.')
     select_ids=p.add_mutually_exclusive_group()
@@ -56,7 +60,14 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     p.add_argument('--psf-min-sn',type=float,help='Training peak S/N > threshold (default 12; minimum 8)')
     p.add_argument('--psf-max-stars',type=int,help='Training star cap per exposure, 16..14000')
     p.add_argument('--psf-exclude',type=float,help='Central exclusion radius in detector pixels (default 90)')
+    p.add_argument('--rank-from',type=Path,help='Plot an existing single-method run in a new --out, without refitting. Requires matching coordinates and radius.')
     o=p.parse_args()
+    if o.rank_from and (o.archive or o.plot_only or o.no_figures or o.l3 or o.plan or o.filters or not o.out or o.method not in ('l4','official','crowdscope') or o.psf_audit or o.diagnostics or o.dq_policy or o.max_iterations):
+        p.error('--rank-from requires --method l4/official/crowdscope, --out and no new fit options')
+    if o.l3 and (o.method!='l4' or not o.l3.is_dir() or o.local or o.archive or o.plan or o.plot_only):
+        p.error('--l3 requires --method l4 and a local directory; incompatible with --local, --archive, --plan or --plot-only')
+    if o.no_l4_compare and (o.method not in ('official','crowdscope') or o.plot_only):
+        p.error('--no-l4-compare requires a new official or crowdscope run')
     if o.max_iterations is not None and (not 3 <= o.max_iterations <= 12 or o.plot_only or o.method in ('l4','official')):
         p.error('--max-iterations requires a new CrowdScope search and a value from 3 to 12')
     o.max_iterations = o.max_iterations or 5
@@ -97,8 +108,8 @@ Use summary.json for completeness. See HELP.md for assumptions and limits.
     if o.plot_only and (not o.out or o.local or o.archive or o.l4 or o.plan or o.no_figures or o.diagnostics or o.epsf_dir or o.official):
         p.error('--plot-only needs an existing --out, coordinates and optional --limit')
     o.official=o.official or 'auto'
-    if o.method=='l4' and o.local:p.error('For L4-only use --l4 DIR, not --local')
-    if o.l4 and (not o.l4.is_dir() or o.official=='rerun' or o.method in ('official','crowdscope')):
+    if o.method=='l4' and o.local and not o.l4:p.error('Local L4 plots require --l4 DIR')
+    if o.l4 and o.method not in ('official','crowdscope') and (not o.l4.is_dir() or o.official=='rerun'):
         p.error('Specify a valid L4 directory and an archive-consuming method')
     if o.epsf_dir and (not o.epsf_dir.is_dir() or o.method not in ('all','dual') or o.official=='rerun'):
         p.error('--epsf-dir needs a local directory and a comparison including archived L4')
@@ -120,6 +131,31 @@ def select(o):
     return sorted(n for n in keys if coord.band(n,2) in wanted)
 
 
+def optional_l4(o,out,paths,cache,summary):
+    from copy import copy
+    import phot_official as ref
+    branch=copy(o)
+    branch.official='archive'
+    folder=out/'l4'
+    stats=dict(requested=len(paths),available=0,rows=0)
+    summary.setdefault('branches',{})['l4']=stats
+    try:
+        folder.mkdir(exist_ok=True)
+        local=ref.lookup(paths,o.l4,optional=True)
+        table,log=ref.collect(paths,local,False,branch,folder,cache)
+    except Exception as exc:
+        stats['error_type']=type(exc).__name__
+        print('WARNING: optional local L4 comparison failed:',type(exc).__name__,file=sys.stderr)
+        return None,[]
+    n=sum(r['status']=='archive' for r in log)
+    stats.update(available=n,rows=len(table))
+    summary['source_tables']['l4']='l4/catalog.csv'
+    if n<len(paths):
+        print(f'WARNING: local same-exposure L4 available for {n}/{len(paths)}; '
+              'check --l4 or sibling L4 and l4/availability.csv. No download or fallback fit.',file=sys.stderr)
+    return table if n else None,log
+
+
 def execute(o,out,products,cache,summary):
     import pandas as pd
     import phot_official as ref
@@ -136,6 +172,13 @@ def execute(o,out,products,cache,summary):
     manifest=pd.DataFrame([dict(file=Path(f).name,path=f if o.method!='l4' else '',band=coord.band(f,2),
                                 staged=remote and o.method!='l4') for f in paths])
     manifest.to_csv(out/'inputs.csv',index=False)
+    reference,availability=None,[]
+    single=o.method in ('official','crowdscope','l4')
+    if single:
+        summary['source_tables']={}
+    if o.method in ('official','crowdscope') and not o.no_l4_compare:
+        # Persist independently before fitting; never pass reference rows to either fitter.
+        reference,availability=optional_l4(o,out,paths,cache,summary)
     if do_crowd:
         import phot_crowd
         print('Independent CrowdScope fit:',len(paths),'exposures',flush=True)
@@ -151,6 +194,7 @@ def execute(o,out,products,cache,summary):
         if crowd.duplicated(['file','source_id']).any() or set(crowd.file)!=set(manifest.file):
             raise ValueError('Invalid CrowdScope exposure keys')
         crowd.to_csv(out/'crowdscope'/'photometry.csv',index=False)
+        if single:summary['source_tables']['crowdscope']='crowdscope/photometry.csv'
         ok=crowd.flag=='OK'
         summary['sources']=int(crowd.loc[ok,'source_id'].nunique())
         summary['ok_measurements']=int(ok.sum())
@@ -177,6 +221,7 @@ def execute(o,out,products,cache,summary):
         folder=out/('l4' if key=='l4' else 'official')
         local=ref.lookup(paths,o.l4) if branch.official!='rerun' else {}
         df,log=ref.collect(paths,local,remote,branch,folder,cache)
+        if single:summary['source_tables'][key]=key+'/catalog.csv'
         log=[r for r in log if r['status']!='outside']
         refs[key],logs[key]=df,log
         n=sum(r['status']!='unavailable' for r in log)
@@ -240,6 +285,18 @@ def execute(o,out,products,cache,summary):
             from phot_figures import render
             render(out,o.ra,o.dec,o.radius,o.limit)
         summary['figures']='complete'
+        if single:
+            try:
+                from phot_unified import render
+                images=ref.backgrounds(o,logs['l4']) if o.method=='l4' else paths
+                primary=crowd if do_crowd else refs[o.method]
+                result=render(out,o,images,primary,reference,availability)
+                if not isinstance(result,dict):raise TypeError('Expected unified report dictionary')
+                json.dumps(result,allow_nan=False)
+                summary['unified']=result
+            except Exception as exc:
+                summary['unified']=dict(status='FAILED',error_type=type(exc).__name__)
+                print('WARNING: unified plotting failed:',type(exc).__name__,file=sys.stderr)
     print(summary['status'],summary['branches'],out)
 
 
@@ -252,6 +309,13 @@ def main():
     if o.interval and o.interval[0]>o.radius:raise ValueError('Minimum separation exceeds search radius')
     if not o.plan and (out.is_symlink() or (out.exists() and (not out.is_dir() or any(out.iterdir())))):
         raise ValueError('Use a new or empty --out directory')
+    if o.rank_from:
+        from phot_unified import replay
+        return replay(out,o,optional_l4)
+    if o.l3:
+        from phot_unified import render_coadd
+        out.mkdir(parents=True,exist_ok=True)
+        return render_coadd(out,o)
     products=sorted(select(o))
     if not products:raise ValueError('No matching products')
     if o.plan:

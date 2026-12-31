@@ -60,9 +60,9 @@ Optional tools (use STAGE -h; different input schemas, see EXTENSIONS.md):
   forced     Fixed-position aperture and optional PSF fluxes
   inject     Paired blank and forced injection trials
   viewer     Local HTML blink, overlays and candidate tables
-  timing     Same-band relative photometry, periodogram and folding
+  timing     Ranked exposure light curves (--top N or --sources); no coadd timing
   difference Aligned FITS difference photometry and optional GIF
-  sed        AB, colors, extinction and Synphot model comparison
+  sed        Ranked SED (--top N or --sources); colors, extinction and Synphot
   planning   Visibility, S/N, check, simulate, review and recovery
   spectra    Rectified stamp extraction, not a grism calibration
   shape      Observed image moments and single Sersic fit
@@ -77,7 +77,9 @@ Inputs and outputs:
                   options such as --scale or --l3. May query archive metadata.
   --archive       Force MAST discovery instead of local selection. Remote data
                   access requires MastMissions.get_product. Do not mix with --local.
-  --l3 DIR        Compare local mosaics to coadds in DIR (mosaic only).
+  --l3 DIR        Compare local mosaics to coadds, or use coadds for phot --method l4.
+  --rank-from DIR Reuse finished single-method photometry for unified plots (phot).
+  --no-l4-compare Skip default local L4 comparison (phot official/crowdscope).
   --rgb R G B     Display exactly these three bands, in red/green/blue order.
   --rgb-mode MODE auto (default), nir, wide, galactic, multi or all.
                   RGB options work with preview, mosaic and mosaic --plot-only.

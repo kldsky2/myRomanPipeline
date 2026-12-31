@@ -74,16 +74,37 @@ def _stage(name,directory,dest,resolver):
     return dest
 
 
-def lookup(paths, root):
+def backgrounds(opt, log):
+    """Match local images only after catalog selection; never stage or filter the catalog by L2."""
+    import sys
+    roots = [Path(p).expanduser() for p in opt.local or []]
+    if not roots and opt.l4:
+        root = opt.l4.absolute()
+        level = next((p for p in (root,*root.parents) if p.name.lower()=='l4'),root)
+        roots = [level.parent/'L2']
+    wanted = [r['file'] for r in log if r['status']=='archive']
+    matches = {name:set() for name in wanted}
+    for root in roots:
+        for path in (root.rglob('*_cal.asdf') if root.is_dir() else [root]):
+            if path.name in matches and path.is_file():
+                matches[path.name].add(str(path.absolute()))
+    paths = [next(iter(matches[name])) for name in wanted if len(matches[name])==1]
+    if len(paths)<len(wanted):
+        print(f'WARNING: unique local L2 backgrounds for {len(paths)}/{len(wanted)} exposures; '
+              'L4 catalogs retained. Check --local or sibling L2.',file=sys.stderr)
+    return paths
+
+
+def lookup(paths, root, *, optional=False):
     if root is not None:
-        if not root.is_dir():
+        if not root.is_dir() and not optional:
             raise ValueError('Missing --l4 directory')
         roots = {root}
     else:
         roots = set()
         for file in paths:
             p = Path(file)
-            roots.add(p.parent)
+            if not optional:roots.add(p.parent)
             for parent in p.parents:
                 if parent.name.lower() == 'l2':
                     roots.add(parent.parent/'L4')
@@ -95,6 +116,9 @@ def lookup(paths, root):
             if f.name not in wanted:
                 continue
             if f.name in found and f.resolve() != found[f.name]:
+                if optional:
+                    found[f.name] = None
+                    continue
                 raise ValueError('Duplicate L4 product: '+f.name)
             found[f.name] = f.resolve()
     return found
@@ -163,10 +187,14 @@ def collect(paths, local, remote, opt, folder, cache):
             try:
                 if method=='archive':
                     cat = local.get(name)
+                    if name in local and cat is None:
+                        raise ValueError('Duplicate L4 product: '+name)
                     if cat is None and remote and not opt.l4:
                         cat=fetch(name,cache)
                     if cat is None:
                         raise FileNotFoundError('No matching L4 file')
+                    if opt.method in ('official','crowdscope','l4'):
+                        info['catalog_path']=str(Path(cat).absolute())
                     df=read_l4(cat,path,info)
                 else:
                     for k in ('version','context','epsf'):
