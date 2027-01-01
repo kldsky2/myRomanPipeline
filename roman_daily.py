@@ -118,7 +118,9 @@ def run_day(folder,db,day,items,method,errors,targets,bands,gc,now,origin):
     counts=Counter(p for ids in grid.values() for p in ids)
     stamps=[datetime.fromisoformat(x['start'].replace('Z','+00:00')) for x in exps]
     gaps=[(b-a).total_seconds() for a,b in zip(stamps,stamps[1:]) if b>a]
-    scope='MANIFEST / PARTIAL' if method=='MANIFEST' else ('CAOM / FALLBACK' if method=='CAOM' else 'WFI INDEX')
+    scope={'MANIFEST':'MANIFEST / PARTIAL','CAOM':'CAOM / FALLBACK' if 'WFI' in errors else 'CAOM INDEX',
+           'WFI':'WFI / REDUCED' if 'WFI_full' in errors else 'WFI INDEX'}[method]
+    if errors:print('Index diagnostics:',json.dumps(errors),file=sys.stderr,flush=True)
     if bands or gc:scope+=' / FILTERED'
     if issues: scope+=' / GAPS'
     info=dict(writer='roman.daily.1',day=str(day),source=method,scope=scope,checked_utc=now,

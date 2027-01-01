@@ -18,6 +18,8 @@ python -B roman.py daily 2026-12-20 --source caom --out Daily_test
 
 两个索引分别输出在不同 `Selection-*` 子目录。请分别核对 `run.json` 中的 source、raw_rows、rejected、missing_geometry、missing_seconds，抽查 Observations.csv 的项目、时间、探测器及足迹。两个索引覆盖不保证相同。若请求失败，请保留终端错误，不要发送登录信息或临时签名地址。服务端返回的实际日期语法、字段、分页仍需在服务器验收；不要将 HTTP 错误当作当天无曝光。
 
+`WFI / REDUCED` 表示完整 WFI 校验失败后，以较少字段和明确 UTC 零点边界重新请求 WFI，仍按时间、探测器类别和分页复核；项目描述、PI 和版本等字段可能缺失。`CAOM INDEX` 表示指定 CAOM，只有自动切换才标 `CAOM / FALLBACK`。如需只复测 WFI，运行 `python -B roman.py daily 2026-12-20 --source wfi --out Daily_test`。`Index diagnostics` 仅显示本地校验项，不输出原始请求或服务器消息。
+
 ## 2. 日常使用
 
 ```bash

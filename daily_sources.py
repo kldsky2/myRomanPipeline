@@ -30,25 +30,54 @@ def frozen(path):
         yield dict({'fileSetName':key,'band':parent.get('band')}, **{**ca, **wf})
 
 
-def pages(session, day, source):
+class InvalidPage(ValueError):
+    """Only locally constructed messages, never raw server text."""
+
+
+def detail(exc):
+    if isinstance(exc, InvalidPage):return str(exc)
+    if isinstance(exc, coord.Invalid) and re.fullmatch(r'HTTP [0-9]{3} or non-JSON response',str(exc)):
+        return str(exc)
+    return type(exc).__name__
+
+
+def pages(session, day, source, *, minimal=False):
     """Stable WFI page seam or CAOM page/total checks. Discard partial results."""
     out, seen, total, page = [], set(), None, 1
+    selected=[]
+    overlap=0
     while True:
         if source == 'WFI':
-            offset = max(0, len(out)-1)
+            offset = len(out)-overlap
             q = dict(conditions=[{'exposure_start_time':f'{day}..{day+DAY}'},
                                 {'dataset_category':'detector'}],
                      offset=offset, limit=1000, skip_count=False, sort_by=['fileSetName'],
                      sort_desc=[False], select_cols=_WFI + ['filedate'])
+            if minimal:
+                q['conditions']=[{'exposure_start_time':f'{day}T00:00:00..{day+DAY}T00:00:00'}]
+                q['select_cols']='fileSetName exposure_start_time exposure_end_time exposure_time dataset_category detector optical_element s_region exposure_type visit_id program_category productLevel access'.split()
+            context=f'WFI page={page} offset={offset}'
             j = coord.get(session, coord.SEARCH, json=q)
-            p, rows, n, key = j['search_params'], j['results'], j['totalResults'], 'fileSetName'
-            if (j.get('messages') or p.get('target') or p['offset'] != offset or
-                    p['sort_by'] != [key] or len(rows)>1000):
-                raise ValueError('WFI query mismatch')
-            if out:
+            if not isinstance(j,dict):raise InvalidPage(context+' response is not an object')
+            if j.get('messages'):
+                text=str(j['messages']).lower()
+                fields=[k for k in _WFI+['filedate','conditions'] if re.search(r'\b'+re.escape(k.lower())+r'\b',text)]
+                raise InvalidPage(context+' messages present; referenced fields='+','.join(fields))
+            if not isinstance(j.get('search_params'),dict) or not isinstance(j.get('results'),list):
+                raise InvalidPage(context+' missing search_params or results')
+            p, rows, n, key = j['search_params'], j['results'], j.get('totalResults'), 'fileSetName'
+            issues=[]
+            if p.get('target'):issues.append('unexpected target')
+            if p.get('offset')!=offset:issues.append('offset mismatch')
+            if p.get('sort_by')!=[key]:issues.append('sort_by mismatch')
+            if len(rows)>1000:issues.append('oversized page')
+            if issues:raise InvalidPage(context+' '+', '.join(issues))
+            width=len(rows)
+            if overlap:
                 if not rows or rows[0] != out[-1]:
-                    raise ValueError('WFI page seam changed')
+                    raise InvalidPage(context+' page seam changed')
                 rows = rows[1:]
+            overlap=int(width>1)
         else:
             lo = (day-EPOCH).days
             filters = [dict(paramName='obs_collection',values=['ROMAN']),
@@ -62,20 +91,25 @@ def pages(session, day, source):
                     (n and (p['page']!=page or p['pagesFiltered']!=(n+p['pageSize']-1)//p['pageSize']))):
                 raise ValueError('CAOM pagination mismatch')
         if type(n)!=int or n<0 or total not in (None,n) or not isinstance(rows,list):
-            raise ValueError('Unstable total')
+            raise InvalidPage(f'{source} page={page} missing or changed total')
         total=n
         for row in rows:
-            if not row[key] or row[key] in seen:
-                raise ValueError('Duplicate or absent page key')
+            if not isinstance(row,dict) or not row.get(key) or row[key] in seen:
+                raise InvalidPage(f'{source} page={page} duplicate or absent {key}')
             seen.add(row[key])
-            t = stamp(row.get('exposure_start_time') if source=='WFI' else row.get('t_min'))
+            field='exposure_start_time' if source=='WFI' else 't_min'
+            try:t=stamp(row.get(field))
+            except (ValueError,TypeError,OverflowError):
+                raise InvalidPage(f'{source} page={page} row={len(out)+1} invalid {field}') from None
             if t and not (day<=date.fromisoformat(t[:10])<=day+DAY):
-                raise ValueError('Server ignored UTC filter')
+                raise InvalidPage(f'{source} page={page} {field} outside requested dates')
             out.append(row)
+            # Inclusive server boundary belongs to the next UTC day.
+            if not t or t[:10]==str(day):selected.append(row)
         if len(out)==total:
-            return out
+            return selected
         if not rows or len(out)>total:
-            raise ValueError('Truncated result')
+            raise InvalidPage(f'{source} page={page} truncated or excessive rows')
         page += 1
 
 
@@ -87,7 +121,14 @@ def query(day, index="auto"):
             try:
                 return pages(s,day,method),method,errors
             except Exception as exc:
-                errors[method]=type(exc).__name__
+                reason=detail(exc)
+                if method=='WFI' and (isinstance(exc,InvalidPage) or reason.startswith(('HTTP 400 ','HTTP 422 '))):
+                    errors['WFI_full']=reason
+                    try:
+                        return pages(s,day,method,minimal=True),method,errors
+                    except Exception as retry_exc:
+                        reason=detail(retry_exc)
+                errors[method]=reason
     raise RuntimeError('No archive response validated: '+json.dumps(errors))
 
 

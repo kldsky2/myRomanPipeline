@@ -47,6 +47,36 @@ class Daily(TestCase):
         with patch.object(src.coord,'get',side_effect=[body([ROW,SECOND]),second]),self.assertRaises(ValueError):src.pages(None,DAY,'WFI')
         with patch.object(src.coord,'get',side_effect=ConnectionError),self.assertRaises(RuntimeError):src.query(DAY)
 
+    def test_single_row_pages_and_midnight(self):
+        midnight=dict(SECOND,exposure_start_time='2026-10-08T00:00:00Z')
+        pages=[dict(search_params=dict(offset=i,sort_by=['fileSetName']),results=[r],totalResults=2)
+               for i,r in enumerate([ROW,midnight])]
+        with patch.object(src.coord,'get',side_effect=pages) as get:
+            self.assertEqual(src.pages(None,DAY,'WFI'),[ROW])
+            self.assertEqual(get.call_args.kwargs['json']['offset'],1)
+
+    def test_safe_diagnostics(self):
+        bad=dict(search_params={'offset':0,'sort_by':['fileSetName']},results=[ROW],totalResults=1,
+                 messages=['invalid field filedate https://secret.invalid/?token=SECRET'])
+        with patch.object(src.coord,'get',return_value=bad),self.assertRaises(RuntimeError) as err:
+            src.query(DAY,'wfi')
+        msg=str(err.exception)
+        self.assertIn('messages',msg);self.assertIn('page=1',msg);self.assertNotIn('SECRET',msg)
+        broken=dict(bad,messages=[],results=[dict(ROW,exposure_start_time='secret-string')])
+        with patch.object(src.coord,'get',return_value=broken),self.assertRaises(RuntimeError) as err:
+            src.query(DAY,'wfi')
+        self.assertIn('exposure_start_time',str(err.exception));self.assertNotIn('secret-string',str(err.exception))
+
+    def test_minimal_retry(self):
+        first=dict(search_params={'offset':0,'sort_by':['fileSetName']},results=[],totalResults=0,messages=['invalid column filedate'])
+        second=dict(first,results=[ROW],totalResults=1,messages=[])
+        with patch.object(src.coord,'get',side_effect=[first,second]) as get:
+            rows,origin,issues=src.query(DAY,'wfi')
+        self.assertEqual((len(rows),origin),(1,'WFI'))
+        self.assertIn('WFI_full',issues)
+        q=get.call_args.kwargs['json'];self.assertNotIn('filedate',q['select_cols'])
+        self.assertEqual(q['conditions'][0]['exposure_start_time'],'2026-10-07T00:00:00..2026-10-08T00:00:00')
+
     def test_fallback(self):
         ca=dict(obs_id=ROW['fileSetName'],obsid=123,t_min=(DAY-src.EPOCH).days+0.5,t_exptime=18)
         packet=dict(status='COMPLETE',data=[ca],paging=dict(rows=1,page=1,pagesFiltered=1,rowsFiltered=1,pageSize=1000))
