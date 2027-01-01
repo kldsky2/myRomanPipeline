@@ -54,6 +54,7 @@ def pages(session, day, source, *, minimal=False):
                      offset=offset, limit=1000, skip_count=False, sort_by=['fileSetName'],
                      sort_desc=[False], select_cols=_WFI + ['filedate'])
             if minimal:
+                q['limit']=5000
                 q['conditions']=[{'exposure_start_time':f'{day}T00:00:00..{day+DAY}T00:00:00'}]
                 q['select_cols']='fileSetName exposure_start_time exposure_end_time exposure_time dataset_category detector optical_element s_region exposure_type visit_id program_category productLevel access'.split()
             context=f'WFI page={page} offset={offset}'
@@ -69,8 +70,15 @@ def pages(session, day, source, *, minimal=False):
             issues=[]
             if p.get('target'):issues.append('unexpected target')
             if p.get('offset')!=offset:issues.append('offset mismatch')
-            if p.get('sort_by')!=[key]:issues.append('sort_by mismatch')
-            if len(rows)>1000:issues.append('oversized page')
+            # The query echo is not a canonical schema. A complete single page
+            # needs no ordering; across pages check the actual returned keys.
+            if len(rows)>q['limit']:issues.append('oversized page')
+            if page==1 and p.get('sort_by')!=[key]:
+                import sys
+                echo=p.get('sort_by')
+                shape=type(echo).__name__ + (f'[{len(echo)}]' if isinstance(echo,list) else '')
+                mode='single page' if len(rows)==n else 'checking key order and seams'
+                print(f'WFI sort_by echo={shape}; rows={len(rows)}; {mode}',file=sys.stderr)
             if issues:raise InvalidPage(context+' '+', '.join(issues))
             width=len(rows)
             if overlap:
@@ -96,6 +104,10 @@ def pages(session, day, source, *, minimal=False):
         for row in rows:
             if not isinstance(row,dict) or not row.get(key) or row[key] in seen:
                 raise InvalidPage(f'{source} page={page} duplicate or absent {key}')
+            if source=='WFI':
+                if not isinstance(row[key],str):raise InvalidPage(context+' non-string fileSetName')
+                if (page>1 or n>len(rows)) and out and row[key].casefold()<=out[-1][key].casefold():
+                    raise InvalidPage(context+' non-increasing fileSetName order across paged results')
             seen.add(row[key])
             field='exposure_start_time' if source=='WFI' else 't_min'
             try:t=stamp(row.get(field))

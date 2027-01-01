@@ -47,6 +47,17 @@ class Daily(TestCase):
         with patch.object(src.coord,'get',side_effect=[body([ROW,SECOND]),second]),self.assertRaises(ValueError):src.pages(None,DAY,'WFI')
         with patch.object(src.coord,'get',side_effect=ConnectionError),self.assertRaises(RuntimeError):src.query(DAY)
 
+    def test_nexus_sort_echo(self):
+        for echo in ('fileSetName',['filesetname'],['fileSetName','ArchiveFileID'],None,[]):
+            def packet(offset,rows):
+                return dict(search_params=dict(offset=offset,sort_by=echo),results=rows,totalResults=2)
+            with self.subTest(echo=echo),patch.object(src.coord,'get',return_value=packet(0,[SECOND,ROW])):
+                self.assertEqual(len(src.pages(None,DAY,'WFI')),2)
+            with patch.object(src.coord,'get',side_effect=[packet(0,[ROW]),packet(1,[SECOND])]):
+                self.assertEqual(len(src.pages(None,DAY,'WFI')),2)
+            with patch.object(src.coord,'get',side_effect=[packet(0,[SECOND]),packet(1,[ROW])]),self.assertRaisesRegex(ValueError,'order'):
+                src.pages(None,DAY,'WFI')
+
     def test_single_row_pages_and_midnight(self):
         midnight=dict(SECOND,exposure_start_time='2026-10-08T00:00:00Z')
         pages=[dict(search_params=dict(offset=i,sort_by=['fileSetName']),results=[r],totalResults=2)

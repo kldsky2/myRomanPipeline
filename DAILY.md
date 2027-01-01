@@ -20,6 +20,8 @@ python -B roman.py daily 2026-12-20 --source caom --out Daily_test
 
 `WFI / REDUCED` 表示完整 WFI 校验失败后，以较少字段和明确 UTC 零点边界重新请求 WFI，仍按时间、探测器类别和分页复核；项目描述、PI 和版本等字段可能缺失。`CAOM INDEX` 表示指定 CAOM，只有自动切换才标 `CAOM / FALLBACK`。如需只复测 WFI，运行 `python -B roman.py daily 2026-12-20 --source wfi --out Daily_test`。`Index diagnostics` 仅显示本地校验项，不输出原始请求或服务器消息。
 
+Nexus: `sort_by` echo differences alone are not fatal. A complete single page is checked for unique IDs and total count; a paginated result must also have increasing `fileSetName` order and consistent page boundaries. The reduced retry requests up to 5000 rows. This is a metadata search, not an S3 product listing.
+
 ## 2. 日常使用
 
 ```bash
