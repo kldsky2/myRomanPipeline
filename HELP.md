@@ -1,5 +1,7 @@
 ## Everyday CLI
 
+[Daily UTC metadata, sky maps, history and separate schedules](DAILY.md): `python roman.py daily YYYY-MM-DD` (online), or add `--manifest archive.json` for offline partial coverage.
+
 Run in the project folder. `roman.py -h` is the short guide; `roman.py --help-all` retains the complete overview. Named options remain available.
 
 ```sh

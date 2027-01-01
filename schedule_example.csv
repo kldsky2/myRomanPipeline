@@ -1,0 +1,2 @@
+pid,start,end,band,target,visit,status,ra,dec
+99999,2027-01-03T01:00:00Z,2027-01-03T01:02:00Z,F062,SYNTHETIC_EXAMPLE,1,TEST_ONLY,180,-30

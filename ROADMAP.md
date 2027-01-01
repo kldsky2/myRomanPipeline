@@ -8,6 +8,8 @@ A05: L1 now prefers MastMissions; compare --resolver astroquery and legacy on an
 
 F42: Compact CLI in roman.py only. Keep named options and full help. Compare local inventories and selection with long forms; no automatic transfer or implicit pair selection.
 
+A11: [UTC daily WFI reports](DAILY.md). Check WFI and CAOM separately on Nexus. Validate pagination, exposure IDs, footprint gaps, schedule parsing and live cadence before enabling any scheduled updates.
+
 ## Branches and scope
 
 | Branch | Former name | Scope |
@@ -20,6 +22,7 @@ F42: Compact CLI in roman.py only. Keep named options and full help. Compare loc
 | `v0.6-unified` | new | PID and local DIA integration on the earlier stable baseline. |
 | `v0.7-local` | new | Local summaries, resumable PID inventories and SFFT search / atlas on the unified photometry baseline. |
 | `v0.8-target` | new | A10 filters, RAP04 full-frame search and F41 fixed-position follow-up with optional per-exposure L4 overlays. |
+| `v0.9-daily` | new | A11: [UTC daily WFI reports](DAILY.md), coverage history and schedule import. Live Nexus validation pending. |
 
 These are development lines, not release tags. New lines use `vMAJOR.MINOR-short-description` in ancestry order. Create a branch when implementation starts, not for an empty placeholder. Reference a full commit for scientific reproduction. To update an existing clean clone on the old science-loop branch (only if the new local name does not exist):
 
