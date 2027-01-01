@@ -6,6 +6,18 @@ A research CLI for Roman WFI data. Keep the checkout together and run `roman.py`
 
 ## One project, one entry point
 
+### Doctor：查询、安装、更新
+
+```bash
+conda activate roman_analysis
+R=~/soft/myRomanPipeline/roman.py
+python "$R" doctor --query
+python "$R" doctor --install corgidrp
+python "$R" doctor --update romancal
+```
+
+**安装、更新直接写当前环境，不是预览。** 只想查看版本请用 `--query`。可用空格分隔包名。`--install` 跳过已安装包。`--update` 默认检查所有已安装的受管包，按正式 wheel 从高到低查找兼容版本；找不到则保留原版本，继续更新其他可兼容包。关联包联合检查，不自动更换未选中的依赖。软件包 `crds` 与定标映射分开，不自动更换映射或下载科学产品。网络或安装异常不是依赖冲突；实际写入失败立即停止，请检查日志与安装前快照。
+
 See [WORKFLOW.md](WORKFLOW.md) for `roman.py run project.json --plan`, local L2 + L4 analysis, or reusing a dual cache. Read `workflow.json` for partial coverage. See [MATCH.md](MATCH.md) for coordinate sensitivity and [BATCH.md](BATCH.md) for multi-source recovery.
 
 ## Start on Roman Nexus
