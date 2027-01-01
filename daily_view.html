@@ -1,0 +1,58 @@
+<!doctype html><!-- roman.daily.view -->
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Roman · Daily Explorer</title>
+<style>
+*{box-sizing:border-box}body{background:#eef3f6;color:#16314a;margin:0 auto;padding:3vw;max-width:1550px;font:14px/1.55 system-ui;font-variant-numeric:tabular-nums}header,.bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}h1{letter-spacing:-1px;margin:0}h2{font-size:16px;margin:0 0 10px}section,.bar{background:white;border:1px solid #d6e1e8;border-radius:12px;padding:16px;margin:14px 0;min-width:0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.grid section{margin:0}select,button,input{font:inherit;background:white;color:#16314a;padding:7px;border:1px solid #bed0dc;border-radius:6px;max-width:100%}button,tbody tr,th{cursor:pointer}a,b{color:#067468}.scroll{overflow:auto;max-height:335px}table{width:100%;border-collapse:collapse;white-space:nowrap;text-align:left}th,td{padding:8px;border-bottom:1px solid #e6eef2}th{position:sticky;top:0;background:#193951;color:white}tr:hover,tr.on{background:#d3f6ee}small{color:#536d7b}svg{width:100%;display:block;background:#f5f9fa}code{white-space:pre-wrap;overflow-wrap:anywhere}#meta{overflow-wrap:anywhere} @media(max-width:800px){.grid{grid-template-columns:100%}}
+</style>
+<header><h1>Roman / Daily Explorer</h1><select id="day" aria-label="Snapshot"></select></header>
+<small id="stamp"></small>
+<div class="bar"><select id="pid"></select><select id="band"></select><select id="chip"></select><input type="search" placeholder="Target, PI, title, visit, ID…" id="q"><button id="reset">Reset</button><b id="total"></b></div>
+<div class="grid"><section><h2>Sky · ICRS detector centers</h2><div id="sky"></div><small>RA 360° → 0° · Dec −90° to +90° · available footprints only</small></section>
+<section><h2>Exposure starts · UTC</h2><div id="time"></div><div id="counts"></div></section></div>
+<section><h2>Exposures · select a row to inspect</h2><div class="scroll" id="list"></div><small>Δt = seconds since the previous start in the original snapshot, not necessarily the same field. — = unavailable.</small></section>
+<div class="grid"><section><h2>Selected exposure</h2><div id="meta"></div><p><a href="https://mast.stsci.edu/portal/Mashup/Clients/Mast/Portal.html" rel="noreferrer" target="_blank">MAST Portal ↗</a> · online project query:</p><code id="cmd"></code></section>
+<section><h2>Recorded footprints · north up, east left</h2><div id="foot"></div><small id="note"></small></section></div>
+<section><h2>Detector records · select for all fields</h2><div class="scroll" id="chips"></div><pre style="white-space:pre-wrap;overflow-wrap:anywhere" id="raw"></pre></section>
+<script>
+const reports=/*SNAPSHOTS*/, $=id=>document.getElementById(id), txt=(id,s)=>$(id).textContent=s;
+let all,selected,sort='no',dir=1;
+function options(id,values,title){$(id).replaceChildren(new Option(title,''));for(let v of [...new Set(values.filter(Boolean))].sort())$(id).add(new Option(v,v))}
+function table(id,data,keys,click){
+ let t=document.createElement('table'),head=t.createTHead().insertRow(),body=t.createTBody();$(id).replaceChildren(t);
+ for(let k of keys.split(' ')){let h=document.createElement('th');h.textContent=({no:'#',seconds:'Exp (s)',gap_s:'Δt (s)',start:'Start UTC',detectors:'N WFI'}[k]||k)+(id==='list'&&k===sort?(dir===1?' ↑':' ↓'):'');head.append(h);
+ if(id==='list')h.onclick=()=>{dir=sort===k?-dir:1;sort=k;render()}}
+ for(let e of data){let tr=body.insertRow();for(let k of keys.split(' '))tr.insertCell().textContent=e[k]===''?'—':e[k];
+ tr.onclick=()=>{body.querySelector('.on')?.classList.remove('on');tr.className='on';click(e)};if(e===selected)tr.className='on'}
+}
+function plot(id){let svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 540 204');$(id).replaceChildren(svg);
+ return (tag,attr,label='')=>{let el=document.createElementNS(svg.namespaceURI,tag);for(let k in attr)el.setAttribute(k,attr[k]);el.textContent=label;svg.append(el);return el}}
+function footprint(rows){
+ let draw=plot('foot'),shapes=[],rad=Math.PI/180,origin;
+ for(let r of rows){if(r.geometry!=='FOOTPRINT')continue;
+ let [kind,...a]=r.region.toUpperCase().trim().split(/\s+/);if(a[0]==='ICRS')a.shift();a=a.map(x=>Number(x)*rad);
+ if(!origin)origin=[+r.ra*rad,+r.dec*rad];let [u,v]=origin;
+ function project(x,y){let d=x-u,z=Math.sin(v)*Math.sin(y)+Math.cos(v)*Math.cos(y)*Math.cos(d);return [-Math.cos(y)*Math.sin(d)/z,(Math.cos(y)*Math.sin(v)*Math.cos(d)-Math.sin(y)*Math.cos(v))/z]}
+ let pts=[];if(kind==='POLYGON')for(let i=0;i<a.length;i+=2)pts.push(project(a[i],a[i+1]));
+ if(kind==='CIRCLE'){let [x,y]=project(a[0],a[1]);for(let i=0;i<64;i++)pts.push([x+a[2]*Math.cos(i*Math.PI/32),y+a[2]*Math.sin(i*Math.PI/32)])}
+ if(pts.length&&pts.flat().every(Number.isFinite))shapes.push([r,pts])}
+ txt('note',`${shapes.length}/${rows.length} mapped · tangent plane, circles approximate · geometry only, not usable pixels`);
+ if(!shapes.length)return;
+ let p=shapes.flatMap(s=>s[1]),xs=p.map(v=>v[0]),ys=p.map(v=>v[1]),x=Math.min(...xs),y=Math.min(...ys),w=Math.max(...xs)-x,h=Math.max(...ys)-y,k=Math.min(476/(w||1e-9),172/(h||1e-9));
+ for(let [r,pts] of shapes){let q=pts.map(([a,b])=>[270+k*(a-x-w/2),102+k*(b-y-h/2)]);draw('polygon',{points:q.join(' '),fill:r.detector===$('chip').value?'#ffc577':'#b3e8de',stroke:'#08746a'});draw('text',{x:q.reduce((s,v)=>s+v[0],0)/q.length,y:q.reduce((s,v)=>s+v[1],0)/q.length+3,'text-anchor':'middle','font-size':10},r.detector)}}
+function detail(e){selected=e;let rows=e?.chips||[];
+ txt('meta',e?['exposure','pid','program','pi','target','category','visit','start','end','seconds','band','mode','gap_s'].map(k=>k+': '+(e[k]===''?'—':e[k])).join('\n'):'No selection');$('meta').style.whiteSpace='pre-line';
+ txt('cmd',e&&/^\d+$/.test(e.pid)?`python ~/myRomanPipeline/roman.py archive --pid ${e.pid} --info`:'—');
+ footprint(rows);let inspect=r=>txt('raw',r?Object.entries(r).map(([k,v])=>`${k.padEnd(14)} ${v||'—'}`).join('\n'):'');
+ table('chips',rows,'detector ra dec levels access version geometry dataset',inspect);inspect(rows.find(r=>r.detector===$('chip').value)||rows[0])}
+function render(){let data=all.filter(e=>(!$('pid').value||e.pid===$('pid').value)&&(!$('band').value||e.band===$('band').value)&&(!$('chip').value||e.chips.some(r=>r.detector===$('chip').value))&&[e.visit,e.target,e.program,e.pi,e.exposure].join(' ').toLowerCase().includes($('q').value.toLowerCase()));
+ let sky=plot('sky'),time=plot('time'),bands=[...new Set(data.map(e=>e.band))].sort();
+ for(let i=0;i<=6;i++)sky('path',{d:`M${i*90} 0v204 M0 ${i*34}h540`,stroke:'#d9e2e9'});
+ for(let i=0;i<=4;i++)time('text',{x:60+i*115,y:197,'text-anchor':'middle','font-size':11},String(i*6).padStart(2,'0')+':00');
+ let stats=[];bands.forEach((b,i)=>{let y=12+i*163/Math.max(1,bands.length-1),fill=`hsl(${170+i*63},68%,34%)`,part=data.filter(e=>e.band===b);stats.push(`${b} × ${part.length}`);time('text',{x:4,y:y+4,fill,'font-size':11},b);
+ for(let e of part){let ms=Date.parse(e.start)%86400000;time('circle',{cx:60+460*ms/86400000,cy:y,r:3,fill});for(let r of e.chips)if(r.geometry==='FOOTPRINT'&&r.ra&&r.dec)sky('circle',{cx:540-1.5*r.ra,cy:102-102*r.dec/90,r:3,fill})}});
+ txt('counts',stats.join(' · '));txt('total',`${data.length} / ${all.length} exposures`);
+ data.sort((a,b)=>dir*(['no','seconds','gap_s','detectors'].includes(sort)?Number(a[sort])-Number(b[sort]):a[sort].localeCompare(b[sort])));
+ detail(data.includes(selected)?selected:data[0]);table('list',data,'no start pid target band seconds gap_s detectors exposure',detail)}
+function load(){let s=reports[$('day').value];all=s.exps;txt('stamp',`Snapshot checked ${s.checked} · saved selection only · detector filter selects exposures, details show all recorded chips`);options('pid',all.map(e=>e.pid),'All PIDs');options('band',all.map(e=>e.band),'All filters');options('chip',all.flatMap(e=>e.chips.map(r=>r.detector)),'All detectors');$('q').value='';sort='no';dir=1;selected=null;render()}
+reports.forEach((s,i)=>$('day').add(new Option(s.label,i)));$('day').onchange=load;$('reset').onclick=load;for(let id of ['pid','band','chip','q'])$(id).oninput=render;load();
+</script></html>

@@ -22,6 +22,16 @@ python -B roman.py daily 2026-12-20 --source caom --out Daily_test
 
 Nexus: `sort_by` echo differences alone are not fatal. A complete single page is checked for unique IDs and total count; a paginated result must also have increasing `fileSetName` order and consistent page boundaries. The reduced retry requests up to 5000 rows. This is a metadata search, not an S3 product listing.
 
+## Offline explorer / 离线浏览
+
+```bash
+python roman.py daily --read Daily_test
+python roman.py daily 2026-12-20 --read Daily_test --source caom --verbose
+python roman.py daily --read Daily_test --pid 1054 --exposure 1
+```
+
+`--read` takes a daily root, selection directory or date directory. It reads saved CSVs and run.json without archive requests. Open the standalone `Explorer.html` in that directory; download just this HTML if notebook previews disable JavaScript. Each call replaces that view with the requested selection. Existing CSVs and history are unchanged. Different sources and selections stay separate. PID and exposure are display filters, not server-side restrictions. Numbers refer to the original Exposures.csv order starting at 1 per snapshot. The gap is between start times before display filtering, not necessarily the same sky field. Detector filters select exposures; detail shows the full recorded set. Missing metadata is not zero. Never share a view containing private metadata. New daily runs also write a view of the requested days under the printed output root.
+
 ## 2. 日常使用
 
 ```bash

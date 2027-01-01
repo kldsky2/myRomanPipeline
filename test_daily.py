@@ -107,6 +107,11 @@ class Daily(TestCase):
             self.assertEqual(info['known_seconds'],35.5);self.assertEqual(info['repeat_deg2'],0)
             self.assertEqual(len(Table.read(folder/'Footprints.ecsv')),2)
             with fits.open(folder/'Coverage.fits',checksum=True) as hd:self.assertEqual(max(hd[1].data['NEXP']),1)
+            self.assertTrue((p/'Explorer.html').is_file())
+            with patch.object(d,'query',side_effect=AssertionError):
+                d.main(['--read',str(folder),'--verbose','--exposure','1'])
+                self.assertTrue((folder/'Explorer.html').is_file())
+                with self.assertRaises(ValueError):d.main(['--read',str(folder),'--exposure','0'])
             db=p/'ObservationHistory'
             with closing(sqlite3.connect(db/'Roman_Observations.sqlite')) as c:
                 self.assertEqual(c.execute('SELECT count(*) FROM observations').fetchone()[0],2)

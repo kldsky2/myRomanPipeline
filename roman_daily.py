@@ -170,7 +170,18 @@ def main(argv=None):
     p.add_argument('--schedule',help='Schedule CSV/JSON/HTML file or official STScI HTTPS table')
     p.add_argument('--history',action='store_true',help='Offline cumulative coverage and target visits for this scope')
     p.add_argument('--update',action='store_true',help='Refresh rolling 14-day window for scheduling')
+    p.add_argument('--read',type=Path,help='Offline: open a saved root, selection or day; optional UTC dates')
+    p.add_argument('--verbose',action='store_true',help='Print individual exposures and UTC start gaps')
+    p.add_argument('--pid',help='Display one program (does not narrow the archive request)')
+    p.add_argument('--exposure',help='Show detector records by 1-based daily number or exact exposure ID')
     args=p.parse_args(argv)
+    from daily_view import explore
+    if args.read is not None:
+        if any((args.days is not None,args.future,args.schedule,args.history,args.update,args.manifest,args.catalog,args.galactic_center,args.filters)):
+            p.error('--read accepts dates, --pid, --source, --verbose and --exposure only')
+        return explore(args.read.expanduser().resolve(),args)
+    if (args.history or args.future or args.schedule) and (args.pid or args.exposure or args.verbose):
+        p.error('Use display options with daily reports, not history or schedules')
     if args.schedule:args.future=True
     if args.source!='auto' and (args.manifest or args.future):p.error('Use --source only with archive queries')
     if args.future and (args.history or args.manifest or args.catalog or args.galactic_center or args.update):p.error('Schedule is separate from data')
@@ -211,6 +222,7 @@ def main(argv=None):
         table(db/'TargetHistory.csv',result,'name ra dec exposures days first last')
         print('Matched historical targets:',len(result))
     print('History:',db)
+    if not args.history:explore(root,args,[root/str(day) for day in days])
 
 
 if __name__=='__main__':
