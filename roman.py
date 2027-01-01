@@ -18,6 +18,7 @@ QUICK = """Roman WFI | 常用命令（在项目目录运行）
   python roman.py doctor --query                 查询软件与 CRDS
   python roman.py doctor --install corgidrp      直接安装到当前环境
   python roman.py doctor --update romancal       直接更新当前环境
+  python roman.py archive --mounted --pid 1098     查询挂载文件（不查 MAST）
   python roman.py daily 2026-12-20                 按 UTC 查 WFI 归档（仅元数据）
   python roman.py summary F062 cal --verbose       查看本地文件
   python roman.py archive RA DEC --save archive.json  查询归档（联网）
@@ -92,6 +93,9 @@ def main():
         return 0
     if args and args[0] in TOOLS:
         name=args.pop(0)
+        if name=='archive' and '--mounted' in args:
+            from roman_mounted import main as mounted_query
+            return mounted_query(args)
         if name=='archive':
             from roman_discovery import route
             name,args=route(args)

@@ -1,5 +1,15 @@
 ## Everyday CLI
 
+### Mounted discovery (no MAST or product reads)
+
+```bash
+python roman.py archive --mounted
+python roman.py archive --mounted --pid 1054 1098 --level 2 4 --kind cal cat segm --out MountedReport
+python roman.py archive --mounted --pid 1098 --filters F129 --detector WFI01 --verbose
+```
+
+The first command lists PID directories only. Supply `--from DIR` to replace `/s3/stpubdata/roman/public` with a trusted directory containing numeric PID directories. The query lists regular files immediately under L1–L4, never follows child links and never creates links. A listing may cause object-store metadata requests. Missing directories are reported separately from no matches. A missing requested PID or an incomplete scan returns nonzero. `--out` must be new and outside the public tree; files.csv contains paths and programs.csv contains counts, not a transfer manifest. Exposure counts use detector filenames only, not tiles; file dates are not observation dates. For sky positions, timing or archive completeness use MAST separately.
+
 ### Unified archive and mounted inputs
 
 ```bash

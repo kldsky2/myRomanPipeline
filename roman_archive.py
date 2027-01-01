@@ -1020,6 +1020,7 @@ def main(argv=None):
   python roman.py archive 2026-12-20 --source caom
   python roman.py archive --read Daily_test --verbose
   python roman.py archive target.json --level 2 --kind cal --link --from /mounted/data
+  python roman.py archive --mounted [--pid 1098]  # mounted inventory only; see --mounted -h
   python roman.py archive --list-pids --out programs
   python roman.py archive --pid 1043 --info --out info1043
   python roman.py archive --pid 1043 1087 --level 2 --kind cal --save kepler.json --plan
