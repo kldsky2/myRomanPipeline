@@ -1,5 +1,5 @@
 """Project-local references. No traversal of the server or implicit transfer."""
-import os, json, tempfile, hashlib, fcntl
+import os, json, tempfile, hashlib, fcntl, re
 from collections import Counter
 from pathlib import Path
 from roman_archive import public_key, require, relative
@@ -25,11 +25,33 @@ def validate(path,f):
         require(h.hexdigest()==f['sha256'],'Product checksum mismatch')
 
 
-def locate(roots,rel,f):
+NEXUS=Path('/s3/stpubdata')
+
+
+def mounted_key(f):
+    """Mounted namespace only; do not broaden the network resolver allowlist."""
     key=public_key(f)
+    if key:return key
+    name=f['name'];level=f['level']
+    if f['access']!='PUBLIC' or not f['size']:return None
+    frame=r'r(\d{5})\d{14}_\d{4}_wfi(?:0[1-9]|1[0-8])_f\d{3}_'
+    tile=r'r(\d{5})_p_v\d{14}_\d{3}[mp]\d{2}x\d+y\d+_f\d{3}_'
+    patterns={'2':[frame+r'(?:cal\.asdf|wcs\.asdf|preview\.png|thumb\.png)'],
+              '3':[tile+r'(?:coadd\.asdf|asn\.json|preview\.png|thumb\.png)'],
+              '4':[stem+r'(?:cat\.parquet|segm\.asdf)' for stem in (frame,tile)]}
+    for pattern in patterns.get(level,[]):
+        match=re.fullmatch(pattern,name)
+        if match and int(match[1]):return f'roman/public/{int(match[1])}/L{level}/{name}'
+
+
+def locate(roots,rel,f):
+    key=mounted_key(f)
     for base in roots:
-        options=[base/rel,base/rel.parent.name/f['name'],base/f['name']]
-        if key:options.extend([base/key,base/Path(key).relative_to('roman/public')])
+        if base==NEXUS:
+            options=[base/key] if key else []
+        else:
+            options=[base/rel,base/rel.parent.name/f['name'],base/f['name']]
+            if key:options.extend([base/key,base/Path(key).relative_to('roman/public')])
         for path in options:
             if not path.exists():continue
             source=path.resolve(strict=True)
@@ -44,6 +66,11 @@ def prepare(a,m,jobs):
     require('..' not in a.out.parts and not any(p.is_symlink() for p in [root,*root.parents]),'Unsafe output directory')
     sources=[] if a.access=='cloud' else (a.roots or os.getenv('ROMAN_LINK_ROOT','').split(os.pathsep))
     roots=[Path(p).expanduser().resolve(strict=True) for p in sources if p]
+    if a.access!='cloud' and not roots and (NEXUS/'roman/public').is_dir():
+        public=(NEXUS/'roman/public').resolve(strict=True)
+        require(public==NEXUS/'roman/public','Unexpected Nexus alias; supply a trusted --from explicitly')
+        roots=[NEXUS]
+        print('Nexus mounted source:',public)
     require(all(p.is_dir() for p in roots),'Expected readable source directories')
     root.mkdir(parents=True,exist_ok=True)
     counts=Counter();bad=0
@@ -77,7 +104,9 @@ def prepare(a,m,jobs):
                         require(dest.samefile(source),'Link verification failed')
                         row.update(mode='LINK',target=str(source))
                     else:
-                        require(a.access!='link','No readable source; specify --from DIR or ROMAN_LINK_ROOT')
+                        if roots==[NEXUS] and f['level']=='1':
+                            require(False,'No automatic L1 path; use --from with an existing L1 directory')
+                        require(a.access!='link','Missing mounted product: '+str(mounted_key(f)) if roots==[NEXUS] else 'No readable source; specify --from DIR or ROMAN_LINK_ROOT')
                         row.update(mode='CLOUD',ref=cloud_ref(f))
                         if a.cloud_meta:
                             with open_cloud(f) as af:
