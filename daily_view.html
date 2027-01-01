@@ -12,7 +12,7 @@
 <section><h2>Exposures · select a row to inspect</h2><div class="scroll" id="list"></div><small>Δt = seconds since the previous start in the original snapshot, not necessarily the same field. — = unavailable.</small></section>
 <div class="grid"><section><h2>Selected exposure</h2><div id="meta"></div><p><a href="https://mast.stsci.edu/portal/Mashup/Clients/Mast/Portal.html" rel="noreferrer" target="_blank">MAST Portal ↗</a> · online project query:</p><code id="cmd"></code></section>
 <section><h2>Recorded footprints · north up, east left</h2><div id="foot"></div><small id="note"></small></section></div>
-<section><h2>Detector records · select for all fields</h2><div class="scroll" id="chips"></div><pre style="white-space:pre-wrap;overflow-wrap:anywhere" id="raw"></pre></section>
+<section><h2>Detector records · saved_access is a snapshot, not a live check</h2><div class="scroll" id="chips"></div><pre style="white-space:pre-wrap;overflow-wrap:anywhere" id="raw"></pre></section>
 <script>
 const reports=/*SNAPSHOTS*/, $=id=>document.getElementById(id), txt=(id,s)=>$(id).textContent=s;
 let all,selected,sort='no',dir=1;
@@ -43,7 +43,7 @@ function detail(e){selected=e;let rows=e?.chips||[];
  txt('meta',e?['exposure','pid','program','pi','target','category','visit','start','end','seconds','band','mode','gap_s'].map(k=>k+': '+(e[k]===''?'—':e[k])).join('\n'):'No selection');$('meta').style.whiteSpace='pre-line';
  txt('cmd',e&&/^\d+$/.test(e.pid)?`python ~/myRomanPipeline/roman.py archive --pid ${e.pid} --info`:'—');
  footprint(rows);let inspect=r=>txt('raw',r?Object.entries(r).map(([k,v])=>`${k.padEnd(14)} ${v||'—'}`).join('\n'):'');
- table('chips',rows,'detector ra dec levels access version geometry dataset',inspect);inspect(rows.find(r=>r.detector===$('chip').value)||rows[0])}
+ table('chips',rows,'detector ra dec levels access saved_access version geometry dataset',inspect);inspect(rows.find(r=>r.detector===$('chip').value)||rows[0])}
 function render(){let data=all.filter(e=>(!$('pid').value||e.pid===$('pid').value)&&(!$('band').value||e.band===$('band').value)&&(!$('chip').value||e.chips.some(r=>r.detector===$('chip').value))&&[e.visit,e.target,e.program,e.pi,e.exposure].join(' ').toLowerCase().includes($('q').value.toLowerCase()));
  let sky=plot('sky'),time=plot('time'),bands=[...new Set(data.map(e=>e.band))].sort();
  for(let i=0;i<=6;i++)sky('path',{d:`M${i*90} 0v204 M0 ${i*34}h540`,stroke:'#d9e2e9'});

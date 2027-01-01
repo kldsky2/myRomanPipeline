@@ -108,6 +108,15 @@ class Daily(TestCase):
             self.assertEqual(len(Table.read(folder/'Footprints.ecsv')),2)
             with fits.open(folder/'Coverage.fits',checksum=True) as hd:self.assertEqual(max(hd[1].data['NEXP']),1)
             self.assertTrue((p/'Explorer.html').is_file())
+            with patch.object(src.coord,'products') as listing:
+                def mock_products(s,m):
+                    self.assertEqual(len(m['parents']),2)
+                    for k in m['parents']:
+                        name=k+'_cal.asdf'
+                        m['files'].append(dict(name=name,level='2',kind='cal',size=42,uri=src.coord.PREFIX+name,parents=[k],access='PUBLIC'))
+                listing.side_effect=mock_products
+                d.main(['--read',str(folder),'--plan','--exposure','1','--save',str(p/'selected.json')])
+                self.assertTrue((p/'selected.json').is_file())
             with patch.object(d,'query',side_effect=AssertionError):
                 d.main(['--read',str(folder),'--verbose','--exposure','1'])
                 self.assertTrue((folder/'Explorer.html').is_file())

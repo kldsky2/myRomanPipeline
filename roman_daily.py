@@ -173,8 +173,21 @@ def main(argv=None):
     p.add_argument('--read',type=Path,help='Offline: open a saved root, selection or day; optional UTC dates')
     p.add_argument('--verbose',action='store_true',help='Print individual exposures and UTC start gaps')
     p.add_argument('--pid',help='Display one program (does not narrow the archive request)')
-    p.add_argument('--exposure',help='Show detector records by 1-based daily number or exact exposure ID')
+    p.add_argument('--exposure',nargs='+',help='Show detector records by 1-based daily number or exact exposure ID')
+    p.add_argument('--access-index',type=Path,help='Overlay saved data_access.json state on --read; not a live probe')
+    p.add_argument('--plan',action='store_true',help='Explicit online product list for saved exposures (no file download)')
+    p.add_argument('--save',type=Path)
+    p.add_argument('--kind',nargs='+')
+    p.add_argument('--level',nargs='+')
     args=p.parse_args(argv)
+    if args.access_index and (not args.read or args.plan):p.error('--access-index requires offline --read')
+    if args.plan:
+        if args.days is not None:p.error('Select one saved day directory instead of --days')
+        if not args.read or not args.exposure or not args.save or any((args.start,args.days,args.manifest,args.catalog,args.update,args.schedule,args.future,args.history,args.galactic_center,args.source!='auto')):
+            p.error('Use --read EXACT_DAY_DIR --exposure N [N ...] --plan --save NEW.json')
+        from roman_discovery import plan
+        return plan(args.read.expanduser().resolve(),args)
+    if args.save or args.kind or args.level:p.error('Product options require --plan and --read')
     from daily_view import explore
     if args.read is not None:
         if any((args.days is not None,args.future,args.schedule,args.history,args.update,args.manifest,args.catalog,args.galactic_center,args.filters)):

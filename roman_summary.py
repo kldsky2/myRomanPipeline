@@ -73,14 +73,19 @@ def scan(root,at,kinds=None,filters=None):
             band=tag[1].upper() if tag else 'Unknown'
             if wanted and (kind is None or band.upper() not in wanted):continue
             path=Path(folder)/name; rel=path.relative_to(root)
-            if path.is_symlink():continue
+            if name=='data_access.json':continue
             level=next((s.upper() for s in rel.parts[:-1] if re.fullmatch('L[1-4]',s,re.I)),'Other')
             if low.endswith('_cal.asdf'):level='L2'
             elif low.endswith('_coadd.asdf'):level='L3'
             elif low.endswith('.parquet') and level=='Other':level='L4 candidate'
             row=dict(path=str(rel),level=level,status='INVENTORY',error='',bytes=0)
+            row['access']='LINK' if path.is_symlink() else 'LOCAL'
             rows.append(row)
             try:
+                if path.is_symlink():
+                    row.update(target=os.readlink(path),kind=kind,product_filter=band)
+                    if not path.is_file() or not os.access(path,os.R_OK):
+                        row.update(access='BROKEN',status='ERROR',error='Broken or unreadable link');continue
                 row['bytes']=path.stat().st_size
                 if low.endswith(('.lock','.state.json','.part','.partial','.tmp')):
                     row['status']='AUXILIARY'
@@ -97,6 +102,17 @@ def scan(root,at,kinds=None,filters=None):
                 if row['status']=='IN':groups[(row['exposure'],row['band'])].append(row)
             except Exception as exc:
                 row.update(status='ERROR',error=f'{type(exc).__name__}: {exc}')
+    if (root/'data_access.json').is_file():
+        from roman_access import index
+        for rel,entry in index(root).items():
+            if Path(rel).is_absolute() or '..' in Path(rel).parts:raise ValueError('Unsafe access record')
+            if os.path.lexists(root/rel) or entry['mode']!='CLOUD':continue
+            if selected is not None and entry['kind'] not in selected:continue
+            if wanted and entry['band'] not in wanted:continue
+            from roman_cloud import cloud_ref
+            ref=cloud_ref(entry['ref'])
+            rows.append(dict(path=rel,absolute_path='',target=ref['s3_uri'],level='L'+ref['level'],
+                             bytes=ref['size'],status='REFERENCE',kind=ref['kind'],product_filter=entry['band'],access='CLOUD',error=''))
     timeline=[]
     for key,items in groups.items():
         first=items[0]
@@ -172,6 +188,11 @@ def main():
         scope='Kinds: '+', '.join(info['kinds'])+' | '+scope
     levels='  '.join(f'{k}: {v}' for k,v in info['levels'].items())
     title=f"{info['status']} | {len(products)} data files ({size(info['bytes'])}) | {levels}"
+    info['access']=dict(Counter(r['access'] for r in products))
+    info['local_file_bytes']=sum(r['bytes'] for r in products if r['access']=='LOCAL')
+    if any(k!='LOCAL' for k in info['access']):
+        title=title.replace('data files','products / references')
+        print('Access:',info['access'],'| Local file bytes:',size(info['local_file_bytes']),'| CLOUD not probed')
     print('Roman WFI |',title)
     print('Excluded:',counts['AUXILIARY'],'transfer files,',counts['OTHER'],'other files')
     if by_filter:
@@ -200,7 +221,7 @@ def main():
         print('Products: kind filter level status absolute_path')
         for r in products:
             path=root/r['path']
-            print(product_kind(path.name),r.get('product_filter','Unknown'),r['level'],r['status'],path)
+            print(product_kind(path.name),r.get('product_filter','Unknown'),r['level'],r['status'],path if r['access']!='CLOUD' else '-',r['access'],r.get('target',''))
     print('L2: selected %d | outside %d | errors %d | conflicts %d | skipped %d' %
           (counts['IN'],counts['OUTSIDE'],counts['ERROR'],counts['CONFLICT'],counts['SKIPPED']), flush=True)
     for error,n in Counter(r['error'] for r in rows if r['error']).most_common(3):print('Issues:',n,'x',error[:100])

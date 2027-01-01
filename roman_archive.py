@@ -196,6 +196,7 @@ def select_parents(m, a):
         t = row['mjd']
         if start is not None and (t is None or t < start) or end is not None and (t is None or t > end):
             continue
+        if getattr(a,'before',None) is not None and (t is None or t>=a.before):continue
         hits = []
         for label, ra, dec in getattr(a, 'points', []):
             try:
@@ -1016,6 +1017,9 @@ def report_programs(a):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""Examples:
+  python roman.py archive 2026-12-20 --source caom
+  python roman.py archive --read Daily_test --verbose
+  python roman.py archive target.json --level 2 --kind cal --link --from /mounted/data
   python roman.py archive --list-pids --out programs
   python roman.py archive --pid 1043 --info --out info1043
   python roman.py archive --pid 1043 1087 --level 2 --kind cal --save kepler.json --plan
@@ -1043,6 +1047,12 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     mode.add_argument('--check-origin', action='store_true', help='Resolve selected manifest IDs online without requesting file bytes or showing URLs')
     mode.add_argument('--plan', action='store_true', help='Preview only (default)')
     mode.add_argument('--download', action='store_true', help='Transfer selected manifest entries')
+    mode.add_argument('--link',dest='access',action='store_const',const='link',help='Link readable mounted files only; never download')
+    mode.add_argument('--cloud',dest='access',action='store_const',const='cloud',help='Save public L2 cal/L3 coadd S3 references offline')
+    mode.add_argument('--access',choices=['auto','link','cloud'],help='auto: reuse files, link from approved roots, then save supported references')
+    p.add_argument('--from',dest='roots',action='append',type=Path,help='Source root (repeatable; default ROMAN_LINK_ROOT)')
+    p.add_argument('--repair',action='store_true',help='Repair only indexed broken links from a new source root')
+    p.add_argument('--cloud-meta',action='store_true',help='Explicit S3 range read of ASDF tree keys with --cloud and --ids')
     listing = p.add_mutually_exclusive_group()
     listing.add_argument('--list-pids',action='store_true',help='List indexed and documented programs; may scan all metadata')
     listing.add_argument('--info',action='store_true',help='Describe selected --pid programs, including official details')
@@ -1064,7 +1074,13 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     p.add_argument('--catalog', type=Path, help='Local CSV: id,ra,dec')
     p.add_argument('--matches', type=Path, help='All nearby pairs CSV')
     p.add_argument('--radius', type=float, default=1., help='Match radius in arcsec')
+    p.add_argument('--before',type=mjd,help='Exclusive UTC end, used by --date START [END]')
     a = p.parse_args(argv)
+    if a.repair and a.access!='link':p.error('--repair requires --link')
+    if a.access and (a.timeline or a.overview or a.footprints or a.matches):p.error('Export separately from access selection')
+    if a.access and (not a.manifest or a.batch or a.list_pids or a.info):p.error('Access modes require a frozen manifest')
+    if a.roots and a.access not in ('auto','link'):p.error('--from requires --link or --access auto')
+    if a.cloud_meta and (a.access!='cloud' or not a.ids):p.error('--cloud-meta requires --cloud and explicit IDs')
     live_pid = a.pid and not (a.position or a.manifest or a.info or a.list_pids or a.batch)
     if a.source is not None and (not live_pid or a.download or a.check_origin or a.targets or a.all):
         p.error('--source requires a live PID inventory (--pid without coordinates, manifest, batch, report or transfer)')
@@ -1092,6 +1108,7 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     a.out = a.out or Path('data')
     if a.check_origin and (not a.manifest or not a.ids or a.batch):
         p.error('--check-origin requires --manifest and --ids')
+    if a.batch and a.before is not None:p.error('--batch does not accept --before')
     if a.batch:
         if any((a.download,a.manifest,a.save,a.position,a.targets,a.filters,a.level,a.kind,a.ids,a.all,a.timeline,
                 a.catalog,a.matches,a.pid,a.visit,a.detector,a.parent,a.start is not None,a.end is not None,a.overview,a.footprints)):
@@ -1162,6 +1179,9 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
             print(f"Warning: {len(m['gaps'])} archive gaps; coverage may be incomplete", file=sys.stderr)
         a.points = positions(a.targets) if a.targets else []
         jobs = choose(m, a)
+        if a.access:
+            from roman_access import prepare
+            return prepare(a,m,jobs)
         export_views(a, jobs, m)
         total = received = ready = unknown = errors = 0
         pending = []

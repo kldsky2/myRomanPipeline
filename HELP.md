@@ -1,5 +1,22 @@
 ## Everyday CLI
 
+### Unified archive and mounted inputs
+
+```bash
+python roman.py archive 2026-12-20 --source caom --out Daily_test
+python roman.py archive --read Daily_test --verbose
+python roman.py archive --read PATH_TO_ONE_DATE --exposure 1 3 --plan --save selected.json
+python roman.py archive selected.json --level 2 --kind cal --link --from /path/to/shared/data --out data
+python roman.py summary --local data --verbose
+python roman.py archive --read Daily_test --access-index data/data_access.json
+```
+
+Date, `--days`, `--history`, `--read` and schedule searches reuse the daily backend. `daily` remains supported. Date/PID display filtering does not narrow the live day search. For coordinate or manifest selections use `--date YYYY-MM-DD [YYYY-MM-DD]` after coordinates or the manifest. Dates include the final UTC day. Product ID numbers refer only to the saved manifest; exposure numbers refer to the original day CSV. `--read` alone is offline; adding `--plan --save NEW.json` explicitly requests **online metadata** for selected exposures in exactly one date folder. The new manifest contains all returned products for those exposures. Repeat level/kind filters for access. No transfer is implicit.
+
+`--link` checks the destination, then ordered `--from` directories (or colon-separated `ROMAN_LINK_ROOT`). Use a trusted mount, data root, level directory or flat directory. Checks standard L-level/filter and supported public bucket layouts, not arbitrary recursive paths. Checks full filename and known byte count plus SHA256 when supplied. Size alone is not content verification. No overwrites or fallback downloads. `--repair` replaces only managed, unchanged broken links with verified replacements. Treat shared inputs as read-only: symlinks do not enforce filesystem permissions. Keep outputs separate. `data_access.json` records local paths; do not publish it. `summary` reads linked L2 metadata; CLOUD entries are unprobed references only. `--access-index` displays last saved state per dataset, not live availability.
+
+`--access auto` reuses files, then links, then records supported cloud references. `--cloud` skips source lookup. Only public, recognized L2 cal and L3 coadd ASDF paths with known sizes are candidates; object availability is not guaranteed. `archive selected.json 1 --cloud --cloud-meta` explicitly probes the ASDF top-level keys via S3 range reads for that product ID (requires boto3, fsspec and asdf). No disk staging. Use only trusted self-contained ASDF. Science tools expecting paths require actual files or mounted links, not cloud JSON. Never pass a cloud reference as a local file. `--download` remains an independent, explicit action.
+
 `python roman.py daily --read Daily_test --verbose` reads saved reports offline and writes Explorer.html. Use `--pid 1054` or `--exposure 1` for detail.
 
 [Daily UTC metadata, sky maps, history and separate schedules](DAILY.md): `python roman.py daily YYYY-MM-DD` (online), or add `--manifest archive.json` for offline partial coverage.

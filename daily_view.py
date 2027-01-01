@@ -23,8 +23,20 @@ def snapshot(folder,args):
     info=json.loads((folder/'run.json').read_text(encoding='utf8'))
     if info.get('writer')!='roman.daily.1' or info.get('day')!=folder.name:return
     if args.source!='auto' and info['source']!=args.source.upper():return
+    import re
     groups=defaultdict(list)
-    for r in rows(folder,'Observations'):groups[r['exposure']].append(r)
+    modes=defaultdict(set)
+    if args.access_index:
+        from roman_access import index
+        file=args.access_index.expanduser()
+        if file.name!='data_access.json' or not file.is_file():raise ValueError('Expected data_access.json')
+        for item in index(file.parent).values():
+            for key in item['parents']:
+                modes[key.lower()].add('L'+item['level']+' '+item['kind']+' '+item['mode'])
+    for r in rows(folder,'Observations'):
+        key=re.sub('_(cal|uncal|cat)$','',r['dataset'].lower())
+        r['saved_access']=', '.join(sorted(modes[key]))
+        groups[r['exposure']].append(r)
     exps=rows(folder,'Exposures')
     if (len(exps)!=info['exposures'] or len(groups)!=len(exps) or
             sum(map(len,groups.values()))!=info['detector_rows']):
@@ -40,7 +52,7 @@ def snapshot(folder,args):
     stats=[p for p in rows(folder,'Programs') if not args.pid or p['pid']==args.pid]
     show(stats,'pid band visits exposures known_seconds missing_seconds program pi')
     view=[e for e in exps if (not args.pid or e['pid']==args.pid) and
-          (not args.exposure or args.exposure in (str(e['no']),e['exposure']))]
+          (not args.exposure or any(v in (str(e['no']),e['exposure']) for v in args.exposure))]
     if args.verbose or args.exposure:show(view,'no start end gap_s pid target band seconds detectors mode visit exposure')
     if args.exposure:
         for e in view:show(e['chips'],'detector ra dec band seconds levels access version geometry dataset')
