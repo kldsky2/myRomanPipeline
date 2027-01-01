@@ -199,8 +199,10 @@ class Offline(unittest.TestCase):
 
         out, err = io.StringIO(), io.StringIO()
         with patch.object(archive, 'product_url', side_effect=['private'+str(i) for i in range(4)]), \
-                patch.object(archive.time, 'sleep', side_effect=paused) as sleep, \
+                patch.object(archive, 'time', wraps=archive.time) as clock, \
                 patch('sys.stdout', out), patch('sys.stderr', err):
+            # Only intercept archive retries; other threads may also call time.sleep.
+            sleep = clock.sleep = MagicMock(side_effect=paused)
             progress = archive.Progress(1, 1, f, 10, 20)
             self.assertEqual(archive.transfer(session, f, path, progress), 'verified')
         self.assertEqual([c.args[0] for c in sleep.call_args_list], [1, 2, 4])
@@ -289,7 +291,8 @@ class Offline(unittest.TestCase):
         session = MagicMock()
         response = session.get.return_value.__enter__.return_value
         response.status_code = 429
-        with patch.object(archive.time, 'sleep') as sleep, patch('sys.stderr', new_callable=io.StringIO) as err:
+        with patch.object(archive, 'time', wraps=archive.time) as clock, patch('sys.stderr', new_callable=io.StringIO) as err:
+            sleep = clock.sleep = MagicMock()
             with self.assertRaisesRegex(archive.Invalid, 'resolve: HTTP 429; retries exhausted'):
                 archive.transfer(session, f, path)
             self.assertEqual(session.get.call_count, 4)
