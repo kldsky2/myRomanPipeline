@@ -8,7 +8,18 @@ python roman.py archive --mounted --pid 1054 1098 --level 2 4 --kind cal cat seg
 python roman.py archive --mounted --pid 1098 --filters F129 --detector WFI01 --verbose
 ```
 
-The first command lists PID directories only. Supply `--from DIR` to replace `/s3/stpubdata/roman/public` with a trusted directory containing numeric PID directories. The query lists regular files immediately under L1–L4, never follows child links and never creates links. A listing may cause object-store metadata requests. Missing directories are reported separately from no matches. A missing requested PID or an incomplete scan returns nonzero. `--out` must be new and outside the public tree; files.csv contains paths and programs.csv contains counts, not a transfer manifest. Exposure counts use detector filenames only, not tiles; file dates are not observation dates. For sky positions, timing or archive completeness use MAST separately.
+The first command lists PID directories only. Supply `--from DIR` to replace `/s3/stpubdata/roman/public` with a trusted directory containing numeric PID directories. The query lists regular files immediately under L1–L4, never follows child links and never creates links. A listing may cause object-store metadata requests. Missing directories are reported separately from no matches. A missing requested PID or an incomplete scan returns nonzero. `--out` must be new and outside the public tree; files.csv contains paths and programs.csv contains counts, not a transfer manifest. Exposure counts use detector filenames only, not tiles; file dates are not observation dates. Use MAST separately for sky positions and archive coverage.
+
+### Mounted L2 timing (optional metadata reads)
+
+```bash
+python roman.py archive --mounted --info --pid 1024 --verbose --out Times1024
+python roman.py archive --mounted --info --out MountedTimes
+```
+
+Without `--pid`, **all visible numeric PIDs** are scanned. Only L2 imaging `_cal.asdf` files are timed. Visit, filter and detector selections apply before grouping. This reads mounted ASDF metadata through roman_datamodels (S3 traffic; no full-file copies or MAST calls). One successful detector per exposure and band supplies the start UTC and effective seconds; failures prompt another detector. No cross-detector timing validation. File modification UTC covers all matching regular files, not just representatives. It is not a release date. Age is elapsed days since the latest observed start, not synchronization delay. A newer observation does not imply complete earlier coverage.
+
+Each scan re-lists files. Successful representative times persist in `~/.cache/myRomanPipeline/mounted-time-v1.sqlite` keyed by absolute path, byte size and modification time. A replacement preserving all three is not detected. No ASDF arrays are stored. A fresh `--out` directory saves summary.csv, programs.csv, exposures.csv, files.csv and issues.csv. PARTIAL includes missing PID/L2, unreadable files and fallback errors. NO_MATCH is distinct from a missing directory. Partial or entirely untimed queries exit nonzero. Compare PID 1024 against `summary --local /s3/stpubdata/roman/public/1024/L2 --kind cal`; recheck cache hits on repeat.
 
 ### Unified archive and mounted inputs
 
