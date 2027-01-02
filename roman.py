@@ -19,7 +19,7 @@ QUICK = """Roman WFI | 常用命令（在项目目录运行）
   python roman.py doctor --install corgidrp      直接安装到当前环境
   python roman.py doctor --update romancal       直接更新当前环境
   python roman.py archive --mounted --pid 1098     查询挂载文件（不查 MAST）
-  python roman.py daily 2026-12-20                 按 UTC 查 WFI 归档（仅元数据）
+  python roman.py archive 2026-12-20                 按 UTC 查 WFI 归档（仅元数据）
   python roman.py summary F062 cal --verbose       查看本地文件
   python roman.py archive RA DEC --save archive.json  查询归档（联网）
   python roman.py archive archive.json 8 145       预览清单中的编号，不下载
@@ -91,6 +91,7 @@ def main():
     if not args or args[0] in ('-h','--help'):
         print(QUICK)
         return 0
+    # Keep the legacy daily dispatch private: its PID and manifest defaults differ.
     if args and args[0] in TOOLS:
         name=args.pop(0)
         if name=='archive' and '--mounted' in args:
@@ -118,11 +119,10 @@ Choose one stage at a time. Omitting the stage runs l2, not the full pipeline.
 
 Stages:
   run      Offline counterpart project: JSON recipe, photometry, matching and QA.
-  daily    UTC WFI metadata, exposure reports, target matches and separate schedules.
   summary  Local file counts and WFI exposure times by filter (default ./data).
   doctor   --query / --install NAME / --update [NAME]. Changes apply to the current environment.
   match    Compare L4 centroid and PSF matches to a dual run.
-  archive  Coordinates, PID, UTC date/range or --read DIR; manifest --link --from DIR or --cloud.
+  archive  UTC yesterday (no args), date/range, --read DIR, --history, --future, coordinates, PID or --mounted; manifest --link --from DIR or --cloud.
            Download only from a saved manifest on request.
   l2       Screen individual exposures. See frames.csv and run.json.
            HOLD means that photometry was withheld, not that the flux is zero.

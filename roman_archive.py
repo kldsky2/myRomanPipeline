@@ -1015,8 +1015,11 @@ def report_programs(a):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+    p = argparse.ArgumentParser(prog='roman.py archive', description=__doc__, allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog="""Examples:
+  python roman.py archive                       # last completed UTC day
+  python roman.py archive YYYY-MM-DD [YYYY-MM-DD] --verbose
+  python roman.py archive 2026-12-20 -h         # UTC report options
   python roman.py archive 2026-12-20 --source caom
   python roman.py archive --read Daily_test --verbose
   python roman.py archive target.json --level 2 --kind cal --link --from /mounted/data

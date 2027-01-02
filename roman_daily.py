@@ -156,7 +156,7 @@ def future(args,days,root,now):
 
 
 def main(argv=None):
-    p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
+    p=argparse.ArgumentParser(prog='roman.py archive',description=__doc__,allow_abbrev=False)
     p.add_argument('start',nargs='?',help='YYYY-MM-DD UTC (default yesterday)')
     p.add_argument('end',nargs='?',help='Inclusive last UTC date')
     p.add_argument('--source',choices=['auto','wfi','caom'],default='auto',help='Live index; auto tries WFI then CAOM')

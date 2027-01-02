@@ -32,6 +32,11 @@ class Access(unittest.TestCase):
 
     def test_route(self):
         from roman_discovery import route
+        for args in ([], ['--verbose'], ['--history'], ['--update'], ['--future'],
+                     ['2026-12-20', '--manifest', 'target.json']):
+            self.assertEqual(route(args), ('daily', args))
+        for args in (['--pid', '1054'], ['--manifest', 'target.json'], ['-h']):
+            self.assertEqual(route(args), ('archive', args))
         self.assertEqual(route(['--read','DIR'])[0],'daily')
         self.assertEqual(route(['2026-12-20','--pid','1054'])[0],'daily')
         self.assertEqual(route(['1','-30','--date','2026-12-20'])[1][-1],'2026-12-21')

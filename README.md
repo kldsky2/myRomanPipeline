@@ -1,6 +1,6 @@
 # myRomanPipeline
 
-**Development branch `v0.9-daily`** · [Daily WFI reports and Nexus checks](DAILY.md). Run `python -B daily_check.py` offline first. Live archive and schedule validation is pending.
+**Development branch `v0.9-daily`** · [`roman.py archive` · UTC reports and Nexus checks](DAILY.md). Run `python -B daily_check.py` offline first. Live archive and schedule validation is pending.
 
 [Development roadmap and branch guide](ROADMAP.md) · [Requirements register](BACKLOG.csv)
 

@@ -19,7 +19,7 @@ def main():
     day=date.fromisoformat(a.online).isoformat()
     failed=[]
     for src in ('wfi','caom'):
-        result=subprocess.run([sys.executable,'-B',str(root/'roman.py'),'daily',day,'--source',src,'--out','Daily_test'],env=env)
+        result=subprocess.run([sys.executable,'-B',str(root/'roman.py'),'archive',day,'--source',src,'--out','Daily_test'],env=env)
         print(src,'exit',result.returncode,flush=True)
         if result.returncode:failed.append(src)
     if failed:sys.exit('Unverified indexes: '+', '.join(failed))

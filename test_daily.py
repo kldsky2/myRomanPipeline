@@ -131,6 +131,6 @@ class Daily(TestCase):
     def test_schedule(self):
         with TemporaryDirectory() as tmp:
             p=Path(tmp);f=p/'example.csv';f.write_text('pid,start,filter,target\n1,2026-10-07T01:00:00,F062,Example\n')
-            subprocess.run([sys.executable,'-B',str(Path(__file__).with_name('roman.py')),'daily',str(DAY),'--schedule',str(f),'--out',tmp],check=True)
+            subprocess.run([sys.executable,'-B',str(Path(__file__).with_name('roman.py')),'archive',str(DAY),'--schedule',str(f),'--out',tmp],check=True)
             self.assertFalse((p/'ObservationHistory').exists());self.assertIn('Example',next(p.rglob('Planned.csv')).read_text())
             with self.assertRaises(ValueError):src.parse_plan('<html>No schedule</html>')

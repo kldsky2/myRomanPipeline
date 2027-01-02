@@ -5,6 +5,8 @@ import re
 
 def route(args):
     args=list(args)
+    if not args or args == ['--verbose']:
+        return 'daily',args  # Last complete UTC day; never infer a product transfer.
     opts={x.split('=',1)[0] for x in args if x.startswith('--')}
     if '--date' in args:
         i=args.index('--date'); values=[]
