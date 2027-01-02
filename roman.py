@@ -18,7 +18,8 @@ QUICK = """Roman WFI | 常用命令（在项目目录运行）
   python roman.py doctor --query                 查询软件与 CRDS
   python roman.py doctor --install corgidrp      直接安装到当前环境
   python roman.py doctor --update romancal       直接更新当前环境
-  python roman.py archive --mounted --pid 1098     查询挂载文件（不查 MAST）
+  python roman.py archive -h                       归档与数据获取速查
+  python roman.py archive --mounted --pid 1024     查询挂载文件（不查 MAST）
   python roman.py archive 2026-12-20                 按 UTC 查 WFI 归档（仅元数据）
   python roman.py summary F062 cal --verbose       查看本地文件
   python roman.py archive RA DEC --save archive.json  查询归档（联网）
@@ -31,6 +32,44 @@ QUICK = """Roman WFI | 常用命令（在项目目录运行）
 简写默认读取 data/L2；差分输出 difference，复核和追踪输出 vet_目录名、target_目录名。
 已有结果不会覆盖；用 --out 指定新目录。归档下载须明确指定 --download。
 完整说明：python roman.py --help-all    参数：python roman.py 命令 --help"""
+
+
+ARCHIVE_HELP = """Roman Archive | python roman.py archive ...
+
+查观测（UTC）
+  不带参数                       上一个完整 UTC 日
+  2026-12-31 [结束日期]          按日查询，含首尾两天
+  --pid 1024 --info              项目及观测统计；--list-pids 列出项目
+  --mounted [--pid 1024]         列出挂载项目或文件；加 --info 读取 L2 时间
+
+查产品（默认预览，不下载）
+  RA DEC --save target.json      按坐标查询；也可用 --pid 1024 替代坐标
+  --read Daily/2026-12-31 --exposure 1 2    离线查看；加 --save target.json 联网查产品
+  target.json [1 2]              离线预览清单，可指定产品编号
+  --date 起日 [止日]             筛选坐标查询或已有清单，含止日
+  --level 2 4  --kind cal cat  --filters F106  --detector WFI01  --visit 编号
+
+取数据（需已有清单）
+  target.json --kind cal --link            只建软链接，不回退下载
+  target.json 1 2 --download                只下载列出的产品
+  --manifest target.json --download --all   确认下载全部产品
+
+--out 目录   --verbose 详细输出   --help-all 全部模式和高级选项
+日期、挂载、产品选项分属不同模式。--save 保存所选曝光的全部产品清单，筛选条件在取数据时需重写。"""
+
+
+def archive_help(args):
+    """Handle help before routing: never send user-supplied actions to a backend."""
+    if '--help-all' in args:
+        print(ARCHIVE_HELP)
+        for title, module in [('项目、坐标与清单', 'archive'), ('日期与历史', 'daily')]:
+            print('\n=== ' + title + ' ===', flush=True)
+            subprocess.run([sys.executable, '-B', str(ROOT/TOOLS[module]), '-h'], check=True)
+        print('\n=== S3 挂载 ===', flush=True)
+        from roman_mounted import main as mounted_query
+        return mounted_query(['--mounted', '-h'])
+    print(ARCHIVE_HELP)
+    return 0
 
 
 def compact(name, args):
@@ -94,6 +133,8 @@ def main():
     # Keep the legacy daily dispatch private: its PID and manifest defaults differ.
     if args and args[0] in TOOLS:
         name=args.pop(0)
+        if name=='archive' and ('--help-all' in args or args in (['-h'], ['--help'])):
+            return archive_help(args)
         if name=='archive' and '--mounted' in args:
             from roman_mounted import main as mounted_query
             return mounted_query(args)
@@ -109,7 +150,7 @@ def main():
 Usage:
   python roman.py [l2|preview|core|mosaic|phot|review] RA DEC [options]
   python roman.py archive RA DEC --save archive.json
-  python roman.py archive --manifest archive.json --level 2 4 --plan
+  python roman.py archive archive.json --level 2 4
   python roman.py qa --run RUN --out NEW [--sources S0001 S0002]
   python roman.py test
   python roman.py STAGE --help

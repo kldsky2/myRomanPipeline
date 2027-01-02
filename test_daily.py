@@ -117,6 +117,11 @@ class Daily(TestCase):
                 listing.side_effect=mock_products
                 d.main(['--read',str(folder),'--plan','--exposure','1','--save',str(p/'selected.json')])
                 self.assertTrue((p/'selected.json').is_file())
+                d.main(['--read',str(folder),'--exposure','1','--save',str(p/'short.json')])
+                self.assertTrue((p/'short.json').is_file())
+                with self.assertRaises(SystemExit):
+                    d.main(['--read',str(folder),'--save',str(p/'missing.json')])
+                self.assertFalse((p/'missing.json').exists())
             with patch.object(d,'query',side_effect=AssertionError):
                 d.main(['--read',str(folder),'--verbose','--exposure','1'])
                 self.assertTrue((folder/'Explorer.html').is_file())

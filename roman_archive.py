@@ -1026,9 +1026,9 @@ def main(argv=None):
   python roman.py archive --mounted [--pid 1098]  # mounted inventory only; see --mounted -h
   python roman.py archive --list-pids --out programs
   python roman.py archive --pid 1043 --info --out info1043
-  python roman.py archive --pid 1043 1087 --level 2 --kind cal --save kepler.json --plan
+  python roman.py archive --pid 1043 1087 --level 2 --kind cal --save kepler.json
   python roman.py archive 267.278701 -27.542513 --save archive.json
-  python roman.py archive --manifest archive.json --level 2 4 --kind cal cat --filters F158 F213 --plan
+  python roman.py archive --manifest archive.json --level 2 4 --kind cal cat --filters F158 F213
   python roman.py archive --manifest archive.json --ids 1 3 --out ./data --download
 Coordinates or PIDs query metadata. Only a frozen manifest plus --download can transfer files.
 Use --all as well for an intentional full transfer. Reuse --out to resume.""")
@@ -1046,10 +1046,10 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     p.add_argument('--all', action='store_true', help='Confirm transfer of every listed product')
     display = p.add_mutually_exclusive_group()
     display.add_argument('--verbose', action='store_true', help='Show source statistics and individual inventory rows')
-    display.add_argument('--legacy', action='store_true', help='Old byte counts and per-ID output for scripts; no live progress')
+    display.add_argument('--legacy', action='store_true', help=argparse.SUPPRESS)
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--check-origin', action='store_true', help='Resolve selected manifest IDs online without requesting file bytes or showing URLs')
-    mode.add_argument('--plan', action='store_true', help='Preview only (default)')
+    mode.add_argument('--plan', action='store_true', help=argparse.SUPPRESS)
     mode.add_argument('--download', action='store_true', help='Transfer selected manifest entries')
     mode.add_argument('--link',dest='access',action='store_const',const='link',help='Link readable mounted files only; never download')
     mode.add_argument('--cloud',dest='access',action='store_const',const='cloud',help='Save public L2 cal/L3 coadd S3 references offline')
@@ -1078,7 +1078,7 @@ Use --all as well for an intentional full transfer. Reuse --out to resume.""")
     p.add_argument('--catalog', type=Path, help='Local CSV: id,ra,dec')
     p.add_argument('--matches', type=Path, help='All nearby pairs CSV')
     p.add_argument('--radius', type=float, default=1., help='Match radius in arcsec')
-    p.add_argument('--before',type=mjd,help='Exclusive UTC end, used by --date START [END]')
+    p.add_argument('--before',type=mjd,help=argparse.SUPPRESS)
     a = p.parse_args(argv)
     if a.repair and a.access!='link':p.error('--repair requires --link')
     if a.access and (a.timeline or a.overview or a.footprints or a.matches):p.error('Export separately from access selection')

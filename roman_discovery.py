@@ -8,6 +8,9 @@ def route(args):
     if not args or args == ['--verbose']:
         return 'daily',args  # Last complete UTC day; never infer a product transfer.
     opts={x.split('=',1)[0] for x in args if x.startswith('--')}
+    for option in ('--save', '--date'):
+        if sum(x.split('=', 1)[0] == option for x in args) > 1:
+            raise ValueError('Specify ' + option + ' only once')
     if '--date' in args:
         i=args.index('--date'); values=[]
         while i+1<len(args) and not args[i+1].startswith('-') and len(values)<2:
@@ -25,7 +28,7 @@ def route(args):
         args[:0]=list(map(str,values))
     if (args and re.fullmatch(r'\d{4}-\d\d-\d\d',args[0])) or opts & {'--read','--history','--future','--update','--schedule'}:
         if opts & {'--download','--link','--cloud','--access','--check-origin'}:
-            raise ValueError('Use --read DIR --exposure N --plan --save selected.json first; access requires a frozen manifest')
+            raise ValueError('Use --read DIR --exposure N --save selected.json first; access requires a frozen manifest')
         return 'daily',args
     return 'archive',args
 
@@ -59,7 +62,7 @@ def plan(folder,args):
     with public_session() as s:
         s.audit=[];products(s,m)
     doc=ar.freeze(m);ar.save(doc,args.save)
-    options=['--manifest',str(args.save),'--plan']
+    options=['--manifest',str(args.save)]
     for k in ['kind','level','filters']:
         if getattr(args,k):options+=['--'+k,*getattr(args,k)]
     if args.verbose:options.append('--verbose')

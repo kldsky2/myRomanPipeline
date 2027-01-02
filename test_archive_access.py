@@ -41,6 +41,12 @@ class Access(unittest.TestCase):
         self.assertEqual(route(['2026-12-20','--pid','1054'])[0],'daily')
         self.assertEqual(route(['1','-30','--date','2026-12-20'])[1][-1],'2026-12-21')
         with self.assertRaises(ValueError):route(['--read','DIR','--download'])
+        for args in (['--save','a.json','--save=b.json'], ['--date','2026-12-20','--date','2026-12-21']):
+            with self.assertRaises(ValueError):route(args)
+        from roman import ARCHIVE_HELP
+        self.assertIn('--help-all', ARCHIVE_HELP)
+        for flag in ('--resolver','--plan','--legacy','--workers','--before'):
+            self.assertNotIn(flag, ARCHIVE_HELP)
 
     def test_nexus_layout(self):
         import roman_access as access

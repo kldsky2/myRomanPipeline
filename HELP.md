@@ -1,5 +1,7 @@
 ## Everyday CLI
 
+`python roman.py archive -h` shows frequent tasks. `python roman.py archive --help-all` shows project/product, UTC and mounted modes separately. No query runs for help. `archive target.json 1 2` previews IDs offline. `archive --read Daily/2026-12-31 --exposure 1 2 --save target.json` requests online product metadata; omit `--save` for offline display. Old explicit preview and byte-format switches remain accepted for existing scripts. Dates are inclusive UTC days; use `--date` after coordinates or the inventory name. A manifest may contain more products than the current preview. Always repeat filters when requesting files.
+
 ### Mounted discovery (no MAST or product reads)
 
 ```bash
@@ -26,13 +28,13 @@ Each scan re-lists files. Successful representative times persist in `~/.cache/m
 ```bash
 python roman.py archive 2026-12-20 --source caom --out Daily_test
 python roman.py archive --read Daily_test --verbose
-python roman.py archive --read PATH_TO_ONE_DATE --exposure 1 3 --plan --save selected.json
+python roman.py archive --read PATH_TO_ONE_DATE --exposure 1 3 --save selected.json
 python roman.py archive selected.json --level 2 --kind cal --link --from /path/to/shared/data --out data
 python roman.py summary --local data --verbose
 python roman.py archive --read Daily_test --access-index data/data_access.json
 ```
 
-`python roman.py archive` (also with `--verbose` alone) queries the last completed UTC day. Put a UTC date or range first for dated reports, including offline reports from `archive YYYY-MM-DD --manifest target.json`. Without a date, `archive --manifest target.json` previews products and `archive --pid PID` queries the project. Date/PID display filtering does not narrow the live day search. For coordinate or manifest selections use `--date YYYY-MM-DD [YYYY-MM-DD]` after coordinates or the manifest. Dates include the final UTC day. Product ID numbers refer only to the saved manifest; exposure numbers refer to the original day CSV. `--read` alone is offline; adding `--plan --save NEW.json` explicitly requests **online metadata** for selected exposures in exactly one date folder. The new manifest contains all returned products for those exposures. Repeat level/kind filters for access. No transfer is implicit.
+`python roman.py archive` (also with `--verbose` alone) queries the last completed UTC day. Put a UTC date or range first for dated reports, including offline reports from `archive YYYY-MM-DD --manifest target.json`. Without a date, `archive --manifest target.json` previews products and `archive --pid PID` queries the project. Date/PID display filtering does not narrow the live day search. For coordinate or manifest selections use `--date YYYY-MM-DD [YYYY-MM-DD]` after coordinates or the manifest. Dates include the final UTC day. Product ID numbers refer only to the saved manifest; exposure numbers refer to the original day CSV. `--read` alone is offline; adding `--save NEW.json` explicitly requests **online metadata** for selected exposures in exactly one date folder. The new manifest contains all returned products for those exposures. Repeat level/kind filters for access. No transfer is implicit.
 
 `--link` checks the destination, then ordered `--from` directories (or colon-separated `ROMAN_LINK_ROOT`). With neither override, `--link` and `--access auto` check `/s3/stpubdata/roman/public` and probe exact `<numeric PID>/L<level>/<filename>` paths only. Mounted products include standard filter-tagged L2 cal/wcs/preview/thumb, L3 coadd/asn/preview/thumb and L4 cat/segm when listed in the manifest. No L1 path is inferred. For a separate existing L1 folder pass `--from` explicitly. Use a trusted mount, data root, level directory or flat directory. Checks standard L-level/filter and supported public bucket layouts, not arbitrary recursive paths. Checks full filename and known byte count plus SHA256 when supplied. Size alone is not content verification. No overwrites or fallback downloads. `--repair` replaces only managed, unchanged broken links with verified replacements. Treat shared inputs as read-only: symlinks do not enforce filesystem permissions. Keep outputs separate. `data_access.json` records local paths; do not publish it. `summary` reads linked L2 metadata; CLOUD entries are unprobed references only. `--access-index` displays last saved state per dataset, not live availability.
 
@@ -133,21 +135,21 @@ python ~/soft/myRomanPipeline/roman.py archive --pid 1043 --info --out ./p1043
 # Potentially expensive: all matching WFI and CAOM metadata, no product downloads:
 python ~/soft/myRomanPipeline/roman.py archive --list-pids --min-epochs 3 --out ./revisits
 # Inventory, then preview from the same frozen inventory:
-python ~/soft/myRomanPipeline/roman.py archive --pid 1043 1087 --save kepler.json --level 2 --kind cal --out ./data --plan
-python ~/soft/myRomanPipeline/roman.py archive --manifest kepler.json --pid 1043 --filters F062 --level 2 --kind cal --out ./data --plan
+python ~/soft/myRomanPipeline/roman.py archive --pid 1043 1087 --save kepler.json --level 2 --kind cal --out ./data
+python ~/soft/myRomanPipeline/roman.py archive --manifest kepler.json --pid 1043 --filters F062 --level 2 --kind cal --out ./data
 # PID inventory: four concurrent product batches by default, no file transfer:
-python roman.py archive --pid 1043 --level 2 --kind cal --save PID1043.json --out ./data --plan
+python roman.py archive --pid 1043 --level 2 --kind cal --save PID1043.json --out ./data
 # Review the frozen file inventory by PID without network calls:
 python ~/soft/myRomanPipeline/roman.py archive --manifest kepler.json --list-pids --out ./frozen
 ```
 
-Live PID inventories use `--source both` by default (CAOM then WFI). For example, `python roman.py archive --pid 1043 --source wfi --save wfi-only.json --plan` queries only WFI parents; `--source caom` queries only CAOM parents. Both still use the shared product-list service. Single-index success means complete within that index only, not a combined PID census. No silent fallback. JSON records `source`, `scope`, actual endpoints, source statistics and requests. Omit `--source` for coordinates, batch, reports, manifest replay and transfers; even explicit `both` is rejected there. WFI mismatches identify failed fields in the gaps without printing server messages or echoed values.
+Live PID inventories use `--source both` by default (CAOM then WFI). For example, `python roman.py archive --pid 1043 --source wfi --save wfi-only.json` queries only WFI parents; `--source caom` queries only CAOM parents. Both still use the shared product-list service. Single-index success means complete within that index only, not a combined PID census. No silent fallback. JSON records `source`, `scope`, actual endpoints, source statistics and requests. Omit `--source` for coordinates, batch, reports, manifest replay and transfers; even explicit `both` is rejected there. WFI mismatches identify failed fields in the gaps without printing server messages or echoed values.
 
-Products are listed in sorted batches of 20 (`--workers 1` for serial, default 4, maximum 8). Index pages and product completions report progress on stderr; product waits refresh every two seconds. ETA is per stage, estimated from this run, excluding reused batches. `--legacy` suppresses live progress. Product-list connect/read timeouts retry the same request after 1 then 2 seconds (three attempts total, retained in `requests`). Exhaustion, other transport errors and HTTP failures become gaps without splitting; only explicit pagination overflow can split a batch.
+Products are listed in sorted batches of 20 (`--workers 1` for serial, default 4, maximum 8). Index pages and product completions report progress on stderr; product waits refresh every two seconds. ETA is per stage, estimated from this run, excluding reused batches. Product-list connect/read timeouts retry the same request after 1 then 2 seconds (three attempts total, retained in `requests`). Exhaustion, other transport errors and HTTP failures become gaps without splitting; only explicit pagination overflow can split a batch.
 
-With `--save PID1043.json`, rerun the same command after interruption. Keep `.PID1043.json.products/` (unchanged for both, including old checkpoints), `.PID1043.json.products.wfi/` or `.PID1043.json.products.caom/` beside the JSON destination, with only one writer. Every run rechecks the selected indices. Only checksummed successful batches matching the source, PID list, endpoints, full parent metadata and batch IDs are reused; their original request audit is marked `resumed`. This cannot detect product-only changes invisible to the indices: use a fresh save name for a fresh query. Gaps or missing PIDs produce a nonzero exit and separate `PID1043.partial-*.json` and CSVs; inspect gaps before interpreting counts. Complete inventory save removes only its own source’s checkpoints, not earlier partial reports. Existing outputs are never replaced. Replay offline with `python roman.py archive --manifest PID1043.json --level 2 --kind cal --out ./data --plan`.
+With `--save PID1043.json`, rerun the same command after interruption. Keep `.PID1043.json.products/` (unchanged for both, including old checkpoints), `.PID1043.json.products.wfi/` or `.PID1043.json.products.caom/` beside the JSON destination, with only one writer. Every run rechecks the selected indices. Only checksummed successful batches matching the source, PID list, endpoints, full parent metadata and batch IDs are reused; their original request audit is marked `resumed`. This cannot detect product-only changes invisible to the indices: use a fresh save name for a fresh query. Gaps or missing PIDs produce a nonzero exit and separate `PID1043.partial-*.json` and CSVs; inspect gaps before interpreting counts. Complete inventory save removes only its own source’s checkpoints, not earlier partial reports. Existing outputs are never replaced. Replay offline with `python roman.py archive --manifest PID1043.json --level 2 --kind cal --out ./data`.
 
-Replace only the final product preview's `--plan` with `--download` after checking counts, gaps, space and filters. Use `--all` exactly when all files in the manifest are selected. A full transfer from a PID inventory is refused if there are unresolved gaps or missing PIDs. File IDs belong to one snapshot. With coordinates or `--manifest`, `--pid` filters that selection, not the full program. PID-only `--save` freezes all returned public products before filters. Parent-linked products may include shared mosaics; the parent PID does not establish exclusive provenance.
+Add `--download` to the explicit `--manifest` preview command after checking counts, gaps, space and filters. Use `--all` exactly when all files in the manifest are selected. A full transfer from a PID inventory is refused if there are unresolved gaps or missing PIDs. File IDs belong to one snapshot. With coordinates or `--manifest`, `--pid` filters that selection, not the full program. PID-only `--save` freezes all returned public products before filters. Parent-linked products may include shared mosaics; the parent PID does not establish exclusive provenance.
 
 Reports use new directories. `programs.csv` summarizes unique PIDs, `official.csv` preserves each activity and its source URL, `observations.csv` contains parent metadata and `programs.json` records source diagnostics. A report is not a transfer manifest. `--verbose` shows all matched programs. `--archive-only` omits descriptions. `--guide-only` combines the [commissioning guide](https://roman-docs.stsci.edu/roman-news-hub/roman-commissioning-datasets) and [IPAC Cycle 1](https://roman.ipac.caltech.edu/cycle1-approved-programs); the latter includes non-observing awards. Multi-PID commissioning descriptions are shared, not visit assignments. Only targeted `--info` fetches Cycle 1 abstracts. Keyword search matches available text, not unfetched abstracts. Unavailable fields remain blank. Indexed does not imply publicly downloadable. A nonzero status can indicate partial data; check gaps before interpreting absences. The two indices need not contain identical sets.
 
@@ -157,13 +159,13 @@ Repeated coverage is a conservative lower bound: group recognized WFI exposure I
 ```bash
 R=~/myRomanPipeline/roman.py
 python "$R" archive 267.278701 -27.542513 --save archive.json
-python "$R" archive --manifest archive.json --level 2 4 --kind cal cat --filters F158 F213 --out ./data --plan
-python "$R" archive --manifest archive.json --ids 1 3 --out ./data --plan
+python "$R" archive --manifest archive.json --level 2 4 --kind cal cat --filters F158 F213 --out ./data
+python "$R" archive --manifest archive.json --ids 1 3 --out ./data
 # Only after inspecting the selection and disk budget:
 python "$R" archive --manifest archive.json --level 2 4 --kind cal cat --filters F158 F213 --out ./data --download
 ```
 
-Archive output defaults to a short summary (decimal KB, MB, GB, TB). CSV/JSON keep exact byte counts. Use `--verbose` for file IDs and individual rows, or `--legacy` for scripts parsing the original byte-based output. On interactive terminals downloads display the current pending file, file and total percentages, and rolling transfer speed. Total progress includes verified cached bytes; speed excludes them. Redirected output uses plain lines instead of cursor movement.
+Archive output defaults to a short summary (decimal KB, MB, GB, TB). CSV/JSON keep exact byte counts. Use `--verbose` for file IDs and individual rows. On interactive terminals downloads display the current pending file, file and total percentages, and rolling transfer speed. Total progress includes verified cached bytes; speed excludes them. Redirected output uses plain lines instead of cursor movement.
 
 Coordinates query public metadata only. --save writes the full, unfiltered inventory, a CSV with stable file IDs, and a grouped _summary.csv. Use a fresh filename. --manifest reuses this JSON offline for plans. Filters are OR within a flag and AND across flags. Use numeric levels as listed, e.g. --level 3 --kind coadd. Check the actual archive categories: selecting a level alone can include auxiliary files. Gaps are not proof of no observations.
 
@@ -315,7 +317,7 @@ Use `--local ./input --out ./output` if you keep your data in the current projec
 |---|---|
 | `python "$R" -h` | All stages and common options |
 | `python "$R" test` | Offline regression tests; no data required |
-| `python "$R" 177.00003001549 -62.20691022592 --plan` | Filter and input file names. Local matches are not a complete archive census. |
+| `python "$R" 177.00003001549 -62.20691022592` | Filter and input file names. Local matches are not a complete archive census. |
 | `python "$R" 177.00003001549 -62.20691022592` | Run L2 screening only. Check each `status` and `reason` in `frames.csv`. |
 | `python "$R" core 177.00003001549 -62.20691022592 --local "$DATA" --filters F158 --out ./resampled` | ResampleStep only. Check FITS image, WEIGHT and NEXP. |
 | `python "$R" mosaic 177.00003001549 -62.20691022592 --local "$DATA" --filters F158 --check` | Test the grid without running Drizzle. |
@@ -400,7 +402,7 @@ See [GAIA.md](GAIA.md) for version probes, offline cache replay, Gaia-mode calib
 Run `python roman.py detector -h` and `python roman.py planning -h` from the installation directory, or use an absolute path to roman.py from your working directory. See [DETECTOR.md](DETECTOR.md) and [SIMULATION.md](SIMULATION.md) for the complete offline examples. New simulator commands: `planning check`, `planning simulate`, `planning review`, `planning recovery`. Review and recovery reuse a saved simulation. New detector modes: `dq`, `compare`, `saturation`. `calibrate` still defaults to core; request `--full --abs-refcat LOCAL_FILE` for source extraction and local absolute alignment. Do not infer alignment from equal pixel arrays.
 
 ```sh
-python roman.py archive --manifest archive.json --ids 24 --plan
+python roman.py archive --manifest archive.json --ids 24
 python roman.py archive --manifest archive.json --ids 24 --check-origin
 ```
 
