@@ -21,7 +21,7 @@ def route(args):
             if {'--start','--end'}&opts:raise ValueError('Conflicting date filters')
             return 'archive',args+['--start',str(values[0]),'--before',str(values[-1]+timedelta(days=1))]
         args[:0]=list(map(str,values))
-    if (args and re.fullmatch(r'\d{4}-\d\d-\d\d',args[0])) or opts & {'--read','--days','--history','--future','--update','--schedule','--galactic-center'}:
+    if (args and re.fullmatch(r'\d{4}-\d\d-\d\d',args[0])) or opts & {'--read','--history','--future','--update','--schedule'}:
         if opts & {'--download','--link','--cloud','--access','--check-origin'}:
             raise ValueError('Use --read DIR --exposure N --plan --save selected.json first; access requires a frozen manifest')
         return 'daily',args

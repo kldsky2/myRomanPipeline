@@ -20,7 +20,7 @@ from daily_report import render, table, page
 
 def dates(start=None,end=None,days=None,future=False,today=None):
     today=today or datetime.now(UTC).date()
-    if days is not None and (start or days<1):raise ValueError('Use positive --days OR explicit dates')
+    if days is not None and (start or days<1):raise ValueError('Use a positive window or explicit dates')
     if start:
         a=date.fromisoformat(start); b=date.fromisoformat(end) if end else a
     elif future:
@@ -109,11 +109,11 @@ def destination(folder):
         else:temp.rename(folder)
 
 
-def run_day(folder,db,day,items,method,errors,targets,bands,gc,now,origin):
+def run_day(folder,db,day,items,method,errors,targets,bands,now,origin):
     rows,issues=select(items,day,bands)
     if items and not rows and issues and method!='MANIFEST' and not bands:
         raise ValueError('No usable detector records; refusing to report zero: '+str(issues))
-    rows,hits,grid,unknown=coverage(rows,targets,gc)
+    rows,hits,grid,unknown=coverage(rows,targets)
     exps=aggregate(rows)
     counts=Counter(p for ids in grid.values() for p in ids)
     stamps=[datetime.fromisoformat(x['start'].replace('Z','+00:00')) for x in exps]
@@ -121,10 +121,10 @@ def run_day(folder,db,day,items,method,errors,targets,bands,gc,now,origin):
     scope={'MANIFEST':'MANIFEST / PARTIAL','CAOM':'CAOM / FALLBACK' if 'WFI' in errors else 'CAOM INDEX',
            'WFI':'WFI / REDUCED' if 'WFI_full' in errors else 'WFI INDEX'}[method]
     if errors:print('Index diagnostics:',json.dumps(errors),file=sys.stderr,flush=True)
-    if bands or gc:scope+=' / FILTERED'
+    if bands:scope+=' / FILTERED'
     if issues: scope+=' / GAPS'
     info=dict(writer='roman.daily.1',day=str(day),source=method,scope=scope,checked_utc=now,
-              origin=origin,errors=errors,rejected=issues,raw_rows=len(items),filters=bands,gc_center_radius_deg=5 if gc else None,
+              origin=origin,errors=errors,rejected=issues,raw_rows=len(items),filters=bands,gc_center_radius_deg=None,
               programs=len({r['pid'] for r in rows}),visits=len({r['visit'] for r in rows}),
               exposures=len(exps),detector_rows=len(rows),missing_geometry=unknown,matches=len(hits),
               bands=dict(Counter(r['band'] for r in exps)),known_seconds=sum(r['seconds'] or 0 for r in exps) if any(r['seconds'] is not None for r in exps) else None,
@@ -159,10 +159,8 @@ def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     p.add_argument('start',nargs='?',help='YYYY-MM-DD UTC (default yesterday)')
     p.add_argument('end',nargs='?',help='Inclusive last UTC date')
-    p.add_argument('--days',type=int,help='Last N completed UTC days; future: N days from today')
     p.add_argument('--source',choices=['auto','wfi','caom'],default='auto',help='Live index; auto tries WFI then CAOM')
     p.add_argument('--filters',nargs='+',type=str.upper)
-    p.add_argument('--galactic-center',action='store_true',help='Detector centers within 5 deg of Galactic origin')
     p.add_argument('--catalog',type=Path,nargs='+',help='Local CSV files: name,ra,dec (ICRS degrees)')
     p.add_argument('--manifest',type=Path,nargs='+',help='Offline checksum-verified inventories; partial fields only')
     p.add_argument('--out',type=Path,default=Path('Daily'),help='Report root (default ./Daily)')
@@ -182,37 +180,35 @@ def main(argv=None):
     args=p.parse_args(argv)
     if args.access_index and (not args.read or args.plan):p.error('--access-index requires offline --read')
     if args.plan:
-        if args.days is not None:p.error('Select one saved day directory instead of --days')
-        if not args.read or not args.exposure or not args.save or any((args.start,args.days,args.manifest,args.catalog,args.update,args.schedule,args.future,args.history,args.galactic_center,args.source!='auto')):
+        if not args.read or not args.exposure or not args.save or any((args.start,args.manifest,args.catalog,args.update,args.schedule,args.future,args.history,args.source!='auto')):
             p.error('Use --read EXACT_DAY_DIR --exposure N [N ...] --plan --save NEW.json')
         from roman_discovery import plan
         return plan(args.read.expanduser().resolve(),args)
     if args.save or args.kind or args.level:p.error('Product options require --plan and --read')
     from daily_view import explore
     if args.read is not None:
-        if any((args.days is not None,args.future,args.schedule,args.history,args.update,args.manifest,args.catalog,args.galactic_center,args.filters)):
+        if any((args.future,args.schedule,args.history,args.update,args.manifest,args.catalog,args.filters)):
             p.error('--read accepts dates, --pid, --source, --verbose and --exposure only')
         return explore(args.read.expanduser().resolve(),args)
     if (args.history or args.future or args.schedule) and (args.pid or args.exposure or args.verbose):
         p.error('Use display options with daily reports, not history or schedules')
     if args.schedule:args.future=True
     if args.source!='auto' and (args.manifest or args.future):p.error('Use --source only with archive queries')
-    if args.future and (args.history or args.manifest or args.catalog or args.galactic_center or args.update):p.error('Schedule is separate from data')
-    if args.history and (args.start or args.days is not None or args.update):p.error('History reads all saved days')
+    if args.future and (args.history or args.manifest or args.catalog or args.update):p.error('Schedule is separate from data')
+    if args.history and (args.start or args.update):p.error('History reads all saved days')
     if args.update:
-        if args.start or args.days is not None or args.manifest:p.error('--update only refreshes the live rolling window')
-        args.days=14
-    now=datetime.now(UTC);days=dates(args.start,args.end,args.days,args.future,now.date());now=stamp(now.isoformat())
+        if args.start or args.manifest:p.error('--update only refreshes the live rolling window')
+    now=datetime.now(UTC);days=dates(args.start,args.end,14 if args.update else None,args.future,now.date());now=stamp(now.isoformat())
     root=args.out.expanduser().absolute()
     if args.future:return future(args,days,root,now)
     targets=catalog(args.catalog)
     args.filters=sorted(set(args.filters)) if args.filters else None
-    scope={'files':sorted(str(f.resolve()) for f in args.manifest or []),'bands':args.filters,'gc':args.galactic_center}
+    scope={'files':sorted(str(f.resolve()) for f in args.manifest or []),'bands':args.filters,'gc':False}  # Preserve existing selection/history keys
     if args.source!='auto':scope['source']=args.source
     if args.manifest:
         for f in args.manifest:
             if not f.is_file():p.error('Manifest not found: '+str(f))
-    if args.manifest or args.filters or args.galactic_center or args.source!='auto':
+    if args.manifest or args.filters or args.source!='auto':
         tag=hashlib.sha256(json.dumps(scope,sort_keys=True).encode()).hexdigest()[:12]
         root=root/(('Manifest-' if args.manifest else 'Selection-')+tag)
     db=root/'ObservationHistory'
@@ -222,7 +218,7 @@ def main(argv=None):
         items=[r for f in args.manifest for r in frozen(f)] if args.manifest else None
         for day in reversed(days) if args.update else days:
             data,method,errors=(items,'MANIFEST',{}) if items is not None else query(day,args.source)
-            run_day(root/str(day),db,day,data,method,errors,targets,args.filters,args.galactic_center,now,scope)
+            run_day(root/str(day),db,day,data,method,errors,targets,args.filters,now,scope)
     result=export(db,targets)
     (root/'.roman-daily').touch()
     reports=sorted(root.glob('????-??-??/run.json'))

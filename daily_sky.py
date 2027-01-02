@@ -11,7 +11,6 @@ import roman_coord as coord
 NSIDE=4096
 HP=HEALPix(nside=NSIDE,order='nested',frame='icrs')
 AREA=HP.pixel_area.to_value(u.deg**2)
-GC=SkyCoord(0*u.deg,0*u.deg,frame='galactic').icrs
 
 
 def geometry(region):
@@ -63,7 +62,7 @@ def catalog(paths):
     return names,SkyCoord([v[0] for v in coords],[v[1] for v in coords],unit='deg')
 
 
-def coverage(rows,targets,gc=False):
+def coverage(rows,targets):
     names,sky=targets
     hits=[]; kept=[]; grid=defaultdict(set);unknown=0
     for r in rows:
@@ -71,9 +70,8 @@ def coverage(rows,targets,gc=False):
             center,radius,vertices=geometry(r['region'])
         except (ValueError,TypeError,IndexError):
             unknown+=1;r['geometry']='UNKNOWN'
-            if not gc:kept.append(r)
+            kept.append(r)
             continue
-        if gc and center.separation(GC).deg>5: continue
         r.update(geometry='FOOTPRINT',ra=center.ra.deg,dec=center.dec.deg)
         kept.append(r)
         for i in np.flatnonzero(center.separation(sky).deg<=radius+1e-7) if names else ():

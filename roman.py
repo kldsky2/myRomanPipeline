@@ -122,7 +122,7 @@ Stages:
   summary  Local file counts and WFI exposure times by filter (default ./data).
   doctor   --query / --install NAME / --update [NAME]. Changes apply to the current environment.
   match    Compare L4 centroid and PSF matches to a dual run.
-  archive  Coordinates, PID, UTC date, --days N or --read DIR; manifest --link --from DIR or --cloud.
+  archive  Coordinates, PID, UTC date/range or --read DIR; manifest --link --from DIR or --cloud.
            Download only from a saved manifest on request.
   l2       Screen individual exposures. See frames.csv and run.json.
            HOLD means that photometry was withheld, not that the flux is zero.

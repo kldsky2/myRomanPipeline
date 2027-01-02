@@ -38,14 +38,13 @@ python roman.py daily --read Daily_test --pid 1054 --exposure 1
 python roman.py daily                        # 上一个完整 UTC 日
 python roman.py daily 2026-12-20             # 不需要坐标或 PID
 python roman.py daily 2026-12-01 2026-12-31  # 包含两端，按日写入
-python roman.py daily --days 7 --filters F062 F158
-python roman.py daily --days 30 --galactic-center
-python roman.py daily --days 7 --catalog targets.csv
+python roman.py daily 2026-12-01 2026-12-07 --filters F062 F158
+python roman.py daily 2026-12-01 2026-12-07 --catalog targets.csv
 python roman.py daily --history --catalog targets.csv
 python roman.py daily --update               # 从昨天向前回查 14 个完整 UTC 日
 ```
 
-自动模式先查 WFI 的曝光起始时间，排除 skycell；失败尝试 CAOM 的 t_min。只统计可解析的 WFI 探测器曝光，非航天器全部活动，不包含完整 CGI 工程日志。UTC 起始时刻按左闭右开分日，跨午夜只计一次；当天可能未完成。产品文件创建时间 `filedate` 与本次检查时间都不是精确归档发布日期。`--galactic-center` 取探测器中心距银河原点不超过 5 度。`--catalog` 接收一个或多个 UTF-8 CSV，第一行 `name,ra,dec`，坐标为 ICRS 十进制度；不主动上传源表。匹配是几何覆盖，不保证像素有效。没有匹配项并不等于没有源。
+自动模式先查 WFI 的曝光起始时间，排除 skycell；失败尝试 CAOM 的 t_min。只统计可解析的 WFI 探测器曝光，非航天器全部活动，不包含完整 CGI 工程日志。UTC 起始时刻按左闭右开分日，跨午夜只计一次；当天可能未完成。产品文件创建时间 `filedate` 与本次检查时间都不是精确归档发布日期。`--catalog` 接收一个或多个 UTF-8 CSV，第一行 `name,ra,dec`，坐标为 ICRS 十进制度；不主动上传源表。匹配是几何覆盖，不保证像素有效。没有匹配项并不等于没有源。
 
 已有清单可离线回放：
 
@@ -67,7 +66,7 @@ python roman.py daily 2026-10-07 --manifest target.json --catalog targets.csv
 
 ```bash
 python roman.py daily --future
-python roman.py daily --future --days 14 --schedule plan.csv
+python roman.py daily --future --schedule plan.csv
 python roman.py daily 2027-01-02 2027-01-08 --schedule schedule_example.csv
 ```
 
